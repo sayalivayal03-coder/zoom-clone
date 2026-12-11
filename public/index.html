@@ -195,25 +195,32 @@ async function api(path, body) {
     const d = await r.json(); if (d.error) throw new Error(d.why || d.error);
     drawT(d);
   } catch (e) {
-    $('tl').textContent = 'Could not reach the task sheet (' + (e.message || 'error') + '). Open /api/health to see why.';
+    $('tl').textContent = /Engineers sheet/.test(e.message)
+      ? e.message + '. Leave and join again with the email that is in the Engineers sheet.'
+      : 'Could not reach the task sheet (' + (e.message || 'error') + '). Open /api/health to see why.';
   }
 }
+const answered = new Set();
 function drawT(d) {
-  const ev = session === 'evening';
+  const ev = session === 'evening', isQ = t => t.status === 'Pending' && (ev || t.added < d.today);
+  const qs = d.tasks.filter(isQ), rest = d.tasks.filter(t => !isQ(t));
+  $('tt').textContent = qs.length ? 'Reminder: did you finish these tasks?' : (ev ? 'Evening check' : 'Today\'s work');
   $('tl').innerHTML = d.tasks.length ? '' : 'No tasks yet.';
-  d.tasks.forEach(t => {
+  const head = txt => { const x = document.createElement('h4'); x.style.margin = '8px 0 4px'; x.textContent = txt; $('tl').appendChild(x); };
+  const row = (t, opts) => {
     const r = document.createElement('div'), s = document.createElement('span'), box = document.createElement('div');
-    const done = t.status === 'Done';
-    r.className = 'tk' + (done ? ' d' : '');
-    s.textContent = t.task + (t.due ? ' (by ' + t.due + ')' : '') + (!done && t.added < d.today ? ' - from ' + t.added : '');
-    const mk = (label, st) => {
+    r.className = 'tk' + (t.status === 'Done' ? ' d' : '');
+    s.textContent = t.task + (t.due ? ' (by ' + t.due + ')' : '') + (t.added < d.today ? ' - from ' + t.added : '');
+    if (answered.has(t.id)) box.textContent = 'Noted: still pending';
+    else opts.forEach(([label, st]) => {
       const b = document.createElement('button'); b.textContent = label;
-      b.onclick = () => api('status', { id: t.id, status: st, session }); return b;
-    };
-    if (ev) box.append(mk('Done', 'Done'), mk('Not done', 'Pending'));
-    else box.append(mk(done ? 'Undo' : 'Done', done ? 'Pending' : 'Done'));
+      b.onclick = () => { if (st === 'Pending' && isQ(t)) answered.add(t.id); api('status', { id: t.id, status: st, session }); };
+      box.appendChild(b);
+    });
     r.append(s, box); $('tl').appendChild(r);
-  });
+  };
+  if (qs.length) { head('Still pending - did you finish?'); qs.forEach(t => row(t, [['Done', 'Done'], ['Still pending', 'Pending']])); }
+  if (rest.length) { head('Today\'s tasks'); rest.forEach(t => row(t, [t.status === 'Done' ? ['Undo', 'Pending'] : ['Done', 'Done']])); }
   $('team').innerHTML = (d.team || []).length ? '' : 'Nothing from the team yet.';
   (d.team || []).forEach(t => {
     const x = document.createElement('div');
