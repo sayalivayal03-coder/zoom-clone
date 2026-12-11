@@ -63,14 +63,28 @@ app.get('/api/health', async (q, r) => {
   r.json(out);
 });
 
-app.get('/api/tasks', wrap(async r => mine(await sheet('list'), r.query.email)));
+// Match the typed email to the Engineers sheet (ignores capital/small letters and spaces)
+let engCache = { at: 0, list: [] };
+async function canon(email) {
+  const e = String(email || '').trim().toLowerCase();
+  if (Date.now() - engCache.at > 60000) { const d = await sheet('list'); engCache = { at: Date.now(), list: d.engineers || [] }; }
+  const hit = engCache.list.find(x => String(x.email).toLowerCase() === e);
+  return hit ? hit.email : null;
+}
+const who = async email => {
+  const e = await canon(email);
+  if (!e) throw new Error('This email is not in the Engineers sheet');
+  return e;
+};
+
+app.get('/api/tasks', wrap(async r => { const e = await who(r.query.email); return mine(await sheet('list'), e); }));
 app.post('/api/add', wrap(async r => {
-  const { email, text, due } = r.body;
-  return mine(await sheet('add', { email, text, due }), email);
+  const e = await who(r.body.email), { text, due } = r.body;
+  return mine(await sheet('add', { email: e, text, due }), e);
 }));
 app.post('/api/status', wrap(async r => {
-  const { email, id, status, session } = r.body;
-  return mine(await sheet('status', { id, status, session }), email);
+  const e = await who(r.body.email), { id, status, session } = r.body;
+  return mine(await sheet('status', { id, status, session }), e);
 }));
 app.post('/api/parse', wrap(async r => {
   const text = String(r.body.text || '').slice(0, 300);
@@ -129,7 +143,9 @@ io.on('connection', s => {
     if (!hosts[s.room]) { hosts[s.room] = s.id; starts[s.room] = Date.now(); sessions[s.room] = s.session; }
     s.emit('peers', peers);
     push(s.room);
-    if (s.email) log('join', { email: s.email, name: s.name, session: s.session, room: s.room });
+    if (s.email) canon(s.email).then(em => {
+      if (em) { s.cemail = em; log('join', { email: em, name: s.name, session: s.session, room: s.room }); }
+    }).catch(() => {});
   });
   s.on('signal', ({ to, data }) => io.to(to).emit('signal', { from: s.id, name: s.name, data }));
   s.on('chat', m => s.room && io.to(s.room).emit('chat', { name: s.name, m: String(m).slice(0, 500) }));
@@ -165,7 +181,7 @@ io.on('connection', s => {
       delete hosts[s.room]; delete starts[s.room]; delete transcripts[s.room]; delete sessions[s.room];
       report(s.room, ses, started, lines);
     } else { if (hosts[s.room] === s.id) hosts[s.room] = m[0]; push(s.room); }
-    if (s.email) log('leave', { email: s.email });
+    if (s.cemail) log('leave', { email: s.cemail });
   });
 });
 
