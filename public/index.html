@@ -28,10 +28,12 @@ button.p{background:var(--ac)} button.off{background:var(--red)}
 #msgs p{margin:0 0 8px}
 #cf{display:flex;gap:6px;padding:8px}#cf input{flex:1;min-width:0}
 .md{position:fixed;inset:0;background:#000b;display:none;align-items:center;justify-content:center;z-index:9}
-.box{background:var(--card);padding:16px;border-radius:12px;width:min(480px,94vw);max-height:80vh;overflow:auto}
+.box{background:var(--card);padding:16px;border-radius:12px;width:min(520px,94vw);max-height:84vh;overflow:auto}
 .rowf{display:flex;gap:6px;margin-bottom:10px}.rowf input:first-child{flex:1;min-width:0}
 .tk{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #fff2}
+.tk button{margin-left:4px}
 .tk.d span{text-decoration:line-through;opacity:.6}
+#team div{padding:4px 0;font-size:14px;opacity:.9}
 @media(max-width:700px){#chat{display:none}}
 </style></head><body>
 
@@ -42,6 +44,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)}
   <input id="room" placeholder="Room name" value="daily-meeting">
   <input id="pass" type="password" placeholder="Meeting password" style="display:none">
   <button class="p" onclick="start()">Join</button>
+  <small id="note" style="display:none;opacity:.8">Captions are on during the meeting to make notes and a work report.</small>
   <small id="err" style="color:#f87171"></small>
 </div>
 
@@ -60,7 +63,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)}
       <button id="bcap" onclick="captions()">Captions</button>
       <button id="brec" onclick="record()">Record</button>
       <button id="bnotes" style="display:none" onclick="socket.emit('notes')">AI notes</button>
-      <button class="p" onclick="openTasks('My tasks')">Tasks</button>
+      <button class="p" onclick="openTasks('Today\'s work')">Today's work</button>
       <button class="off" onclick="location.reload()">Leave</button>
     </div>
   </div>
@@ -70,10 +73,13 @@ button.p{background:var(--ac)} button.off{background:var(--red)}
 </div>
 
 <div id="tm" class="md"><div class="box">
-  <h3 id="tt" style="margin-top:0">My tasks</h3>
+  <h3 id="tt" style="margin-top:0">Today's work</h3>
   <div class="rowf"><input id="ti" placeholder="I will complete..."><input id="td" type="time" title="Finish by">
     <button class="p" onclick="addT()">Add</button></div>
+  <h4 style="margin:6px 0">My tasks</h4>
   <div id="tl"></div>
+  <h4 style="margin:14px 0 6px">Team today</h4>
+  <div id="team"></div>
   <button style="margin-top:10px" onclick="$('tm').style.display='none'">Close</button>
 </div></div>
 
@@ -92,11 +98,13 @@ button.p{background:var(--ac)} button.off{background:var(--red)}
 <script>
 const socket = io(), pcs = {};
 const cfg = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
-let local, myName, myEmail, T = [], R = [], conf = {}, t0 = null, handUp = false, capOn = false, rec, mr, capT;
+let local, myName, myEmail, R = [], conf = {}, t0 = null, handUp = false, capOn = false, rec, mr, capT;
 const $ = id => document.getElementById(id);
 const q = new URLSearchParams(location.search), session = q.get('session') || '';
 ['room', 'name', 'email'].forEach(k => { if (q.get(k)) $(k).value = q.get(k); });
-fetch('/api/config').then(r => r.json()).then(c => { conf = c; if (c.password) $('pass').style.display = ''; }).catch(() => {});
+fetch('/api/config').then(r => r.json()).then(c => {
+  conf = c; if (c.password) $('pass').style.display = ''; if (c.ai) $('note').style.display = '';
+}).catch(() => {});
 
 const EM = ['👍', '👏', '😂', '❤️', '🎉', '✋'];
 $('rx').innerHTML = EM.map(e => '<button onclick="socket.emit(\'react\',\'' + e + '\')">' + e + '</button>').join('');
@@ -144,9 +152,9 @@ socket.on('denied', () => { alert('Wrong meeting password'); location.reload(); 
 socket.on('notes', t => { $('nt').textContent = t; $('nm').style.display = 'flex'; });
 
 // ---- captions (Chrome) and recording ----
-function captions() {
+function captions(auto) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { alert('Captions need Google Chrome'); return; }
+  if (!SR) { if (!auto) alert('Captions need Google Chrome'); return; }
   capOn = !capOn; $('bcap').textContent = capOn ? 'Captions on' : 'Captions';
   if (!capOn) { rec && rec.stop(); return; }
   rec = new SR(); rec.continuous = true; rec.lang = 'en-IN';
@@ -179,25 +187,38 @@ async function record() {
   } catch (e) {}
 }
 
-// ---- tasks ----
+// ---- today's work ----
 async function api(path, body) {
   try {
     const r = await fetch('/api/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: myEmail, ...body }) } : undefined);
-    const d = await r.json(); if (d.error) throw 0;
-    T = d.tasks; drawT(d.today);
-  } catch (e) { $('tl').textContent = 'Could not reach the task sheet. Try again.'; }
+    const d = await r.json(); if (d.error) throw new Error(d.why || d.error);
+    drawT(d);
+  } catch (e) {
+    $('tl').textContent = 'Could not reach the task sheet (' + (e.message || 'error') + '). Open /api/health to see why.';
+  }
 }
-function drawT(today) {
-  $('tl').innerHTML = T.length ? '' : 'No tasks yet.';
-  T.forEach(t => {
-    const r = document.createElement('div'), s = document.createElement('span'), b = document.createElement('button');
+function drawT(d) {
+  const ev = session === 'evening';
+  $('tl').innerHTML = d.tasks.length ? '' : 'No tasks yet.';
+  d.tasks.forEach(t => {
+    const r = document.createElement('div'), s = document.createElement('span'), box = document.createElement('div');
     const done = t.status === 'Done';
     r.className = 'tk' + (done ? ' d' : '');
-    s.textContent = t.task + (t.due ? ' (by ' + t.due + ')' : '') + (!done && t.added < today ? ' - from ' + t.added : '');
-    b.textContent = done ? 'Undo' : 'Done';
-    b.onclick = () => api('status', { id: t.id, status: done ? 'Pending' : 'Done' });
-    r.append(s, b); $('tl').appendChild(r);
+    s.textContent = t.task + (t.due ? ' (by ' + t.due + ')' : '') + (!done && t.added < d.today ? ' - from ' + t.added : '');
+    const mk = (label, st) => {
+      const b = document.createElement('button'); b.textContent = label;
+      b.onclick = () => api('status', { id: t.id, status: st, session }); return b;
+    };
+    if (ev) box.append(mk('Done', 'Done'), mk('Not done', 'Pending'));
+    else box.append(mk(done ? 'Undo' : 'Done', done ? 'Pending' : 'Done'));
+    r.append(s, box); $('tl').appendChild(r);
+  });
+  $('team').innerHTML = (d.team || []).length ? '' : 'Nothing from the team yet.';
+  (d.team || []).forEach(t => {
+    const x = document.createElement('div');
+    x.textContent = t.name + ': ' + t.task + (t.due ? ' (by ' + t.due + ')' : '') + ' - ' + t.status;
+    $('team').appendChild(x);
   });
 }
 function openTasks(title) {
@@ -227,7 +248,8 @@ async function start() {
   $('join').style.display = 'none'; $('app').style.display = 'flex';
   tile('me', myName + ' (You)', local, true);
   socket.emit('join', { room: $('room').value.trim() || 'daily-meeting', name: myName, email: myEmail, session, pass: $('pass').value });
-  openTasks(session === 'evening' ? 'Evening check: did you finish these?' : 'Add today\'s tasks (pending ones are shown too)');
+  openTasks(session === 'evening' ? 'Evening check: did you finish these?' : 'Today\'s work: add your tasks');
+  if (conf.ai) captions(true);
 }
 
 function tile(id, label, stream, muted) {
