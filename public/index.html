@@ -34,13 +34,14 @@ button.p{background:var(--ac)} button.off{background:var(--red)}
 .tk button{margin-left:4px}
 .tk.d span{text-decoration:line-through;opacity:.6}
 #team div{padding:4px 0;font-size:14px;opacity:.9}
+#al p{margin:0 0 8px}
 @media(max-width:700px){#chat{display:none}}
 </style></head><body>
 
 <div id="join">
   <h2 style="margin:0">Join meeting</h2>
-  <input id="name" placeholder="Your name">
-  <input id="email" type="email" placeholder="Your email">
+  <select id="who" style="padding:9px 11px;border-radius:8px;border:0"><option value="">Loading names...</option></select>
+  <small id="whoerr" style="color:#f87171"></small>
   <input id="room" placeholder="Room name" value="daily-meeting">
   <input id="pass" type="password" placeholder="Meeting password" style="display:none">
   <button class="p" onclick="start()">Join</button>
@@ -63,6 +64,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)}
       <button id="bcap" onclick="captions()">Captions</button>
       <button id="brec" onclick="record()">Record</button>
       <button id="bnotes" style="display:none" onclick="socket.emit('notes')">AI notes</button>
+      <button id="bagent" style="display:none" onclick="openAgent()">AI agent</button>
       <button class="p" onclick="openTasks('Today\'s work')">Today's work</button>
       <button class="off" onclick="location.reload()">Leave</button>
     </div>
@@ -83,6 +85,16 @@ button.p{background:var(--ac)} button.off{background:var(--red)}
   <button style="margin-top:10px" onclick="$('tm').style.display='none'">Close</button>
 </div></div>
 
+<div id="am" class="md"><div class="box">
+  <h3 style="margin-top:0">AI agent</h3>
+  <div id="al" style="max-height:44vh;overflow:auto;font-size:15px"></div>
+  <div class="rowf" style="margin-top:10px"><input id="ain" placeholder="Type your answer..." onkeydown="if(event.key==='Enter')asend()">
+    <button class="p" onclick="asend()">Send</button></div>
+  <button onclick="amic()">Speak</button>
+  <button id="bsp" onclick="aspeak()">Voice off</button>
+  <button onclick="$('am').style.display='none'">Close</button>
+</div></div>
+
 <div id="pm" class="md"><div class="box">
   <h3 style="margin-top:0">People</h3><div id="pl"></div>
   <button id="muteall" style="display:none;margin:10px 6px 0 0" onclick="socket.emit('muteall')">Mute everyone</button>
@@ -98,12 +110,20 @@ button.p{background:var(--ac)} button.off{background:var(--red)}
 <script>
 const socket = io(), pcs = {};
 const cfg = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
-let local, myName, myEmail, R = [], conf = {}, t0 = null, handUp = false, capOn = false, rec, mr, capT;
+let local, myName, myEmail, myId = '', R = [], conf = {}, t0 = null, handUp = false, capOn = false, rec, mr, capT;
 const $ = id => document.getElementById(id);
 const q = new URLSearchParams(location.search), session = q.get('session') || '';
-['room', 'name', 'email'].forEach(k => { if (q.get(k)) $(k).value = q.get(k); });
+if (q.get('room')) $('room').value = q.get('room');
+const byLink = !!q.get('email');
+const fill = rows => { const s = $('who'); s.innerHTML = ''; rows.forEach(([v, t]) => {
+  const o = document.createElement('option'); o.value = v; o.textContent = t; s.appendChild(o); }); };
+if (byLink) fill([['', q.get('name') || q.get('email')]]);
+else fetch('/api/engineers').then(r => r.json()).then(d => {
+  if (d.error) throw new Error(d.why || d.error);
+  fill([['', 'Select your name']].concat(d.list.map(x => [x.i, x.name])));
+}).catch(e => { $('whoerr').textContent = 'Cannot read the Engineers sheet: ' + e.message; });
 fetch('/api/config').then(r => r.json()).then(c => {
-  conf = c; if (c.password) $('pass').style.display = ''; if (c.ai) $('note').style.display = '';
+  conf = c; if (c.password) $('pass').style.display = ''; if (c.ai) { $('note').style.display = ''; $('bagent').style.display = ''; }
 }).catch(() => {});
 
 const EM = ['👍', '👏', '😂', '❤️', '🎉', '✋'];
@@ -191,7 +211,7 @@ async function record() {
 async function api(path, body) {
   try {
     const r = await fetch('/api/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: myEmail, ...body }) } : undefined);
+      body: JSON.stringify({ ...ident(), ...body }) } : undefined);
     const d = await r.json(); if (d.error) throw new Error(d.why || d.error);
     drawT(d);
   } catch (e) {
@@ -231,7 +251,7 @@ function drawT(d) {
 function openTasks(title) {
   $('tt').textContent = title; $('tm').style.display = 'flex';
   $('ti').placeholder = conf.ai ? 'Type naturally: I will finish login page by 2 PM' : 'I will complete...';
-  api('tasks?email=' + encodeURIComponent(myEmail));
+  api('tasks?' + new URLSearchParams(ident()));
 }
 async function addT() {
   let text = $('ti').value.trim(), due = $('td').value; if (!text) return;
@@ -245,17 +265,50 @@ async function addT() {
   $('ti').value = ''; api('add', { text, due });
 }
 
+// ---- AI agent ----
+const ident = () => myId !== '' ? { uid: myId } : { email: myEmail };
+let speak = false;
+function say(from, text) {
+  const p = document.createElement('p'), b = document.createElement('b');
+  b.textContent = from + ': '; p.append(b, document.createTextNode(text));
+  $('al').appendChild(p); $('al').scrollTop = 1e9;
+}
+async function agent(message) {
+  if (message) say('You', message);
+  try {
+    const r = await fetch('/api/agent', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...ident(), message, session }) });
+    const d = await r.json(); if (d.error) throw new Error(d.why || d.error);
+    say('Agent', d.reply); drawT(d);
+    if (speak && window.speechSynthesis) speechSynthesis.speak(new SpeechSynthesisUtterance(d.reply));
+  } catch (e) { say('Agent', 'Problem: ' + e.message); }
+}
+function openAgent() { $('am').style.display = 'flex'; if (!$('al').children.length) agent(''); }
+function asend() { const v = $('ain').value.trim(); if (v) { $('ain').value = ''; agent(v); } }
+function aspeak() { speak = !speak; $('bsp').textContent = speak ? 'Voice on' : 'Voice off'; }
+function amic() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { alert('Voice input needs Google Chrome'); return; }
+  const r = new SR(); r.lang = 'en-IN';
+  r.onresult = e => agent(e.results[0][0].transcript);
+  r.start();
+}
+
 // ---- meeting ----
 async function start() {
-  myName = $('name').value.trim(); myEmail = $('email').value.trim();
-  if (!myName || !myEmail) { $('err').textContent = 'Please enter your name and email'; return; }
+  if (byLink) { myEmail = q.get('email'); myName = q.get('name') || myEmail; myId = ''; }
+  else {
+    const o = $('who').selectedOptions[0];
+    if (!o || o.value === '') { $('err').textContent = 'Please select your name'; return; }
+    myId = o.value; myName = o.textContent; myEmail = '';
+  }
   try {
     local = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
   } catch (e) { $('err').textContent = 'Camera/mic not allowed: ' + e.message; return; }
   $('join').style.display = 'none'; $('app').style.display = 'flex';
   tile('me', myName + ' (You)', local, true);
-  socket.emit('join', { room: $('room').value.trim() || 'daily-meeting', name: myName, email: myEmail, session, pass: $('pass').value });
-  openTasks(session === 'evening' ? 'Evening check: did you finish these?' : 'Today\'s work: add your tasks');
+  socket.emit('join', { room: $('room').value.trim() || 'daily-meeting', name: myName, email: myEmail, uid: myId, session, pass: $('pass').value });
+  if (conf.ai) openAgent(); else openTasks(session === 'evening' ? 'Evening check: did you finish these?' : 'Today\'s work: add your tasks');
   if (conf.ai) captions(true);
 }
 
