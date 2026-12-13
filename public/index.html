@@ -41,7 +41,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
 .tk button{margin-left:4px}
 .tk.d span{text-decoration:line-through;opacity:.6}
 #team div{padding:4px 0;font-size:14px;opacity:.9}
-#al p{margin:0 0 8px;padding:6px 8px;background:#111418;border-radius:6px}
+#al p{margin:0 0 8px;padding:6px 8px;background:#111418;border-radius:6px;white-space:pre-line}
 @media(max-width:700px){#chat{width:100%;height:35vh}}
 </style>
 </head>
@@ -61,7 +61,6 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
 <div id="app">
   <div id="main">
     <div id="grid">
-      <!-- AI ROBOT PARTICIPANT TILE PRESENT IN MEETING -->
       <div id="t_robot" class="tile robot-tile" onclick="openAgent()">
         <svg id="robotSvg" width="110" height="110" viewBox="0 0 120 120">
           <line x1="60" y1="8" x2="60" y2="24" stroke="#38BDF8" stroke-width="4" />
@@ -97,7 +96,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
   </div>
   <div id="chat">
     <div style="padding:8px 10px;background:#111418;font-weight:bold;font-size:13px;border-bottom:1px solid #333">
-      Meeting Chat, Story & Schedule Alerts
+      Meeting Chat, Story & Reminders
     </div>
     <div id="msgs"></div>
     <div id="cf">
@@ -119,7 +118,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
   <button style="margin-top:10px" onclick="$('tm').style.display='none'">Close</button>
 </div></div>
 
-<!-- AI AGENT ("START" -> 1. CHAT OPTION & 2. VOICE OPTION) -->
+<!-- AI AGENT MODAL -->
 <div id="am" class="md"><div class="box">
   <h3 style="margin-top:0">AI Robot Agent — Choose Option</h3>
   <div style="display:flex;gap:8px;margin-bottom:10px">
@@ -128,7 +127,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
   </div>
   <div id="al" style="max-height:40vh;overflow:auto;font-size:14px"></div>
   <div id="chatModeBar" class="rowf" style="margin-top:10px">
-    <input id="ain" placeholder="Type answer or today's site task..." onkeydown="if(event.key==='Enter')asend()">
+    <input id="ain" placeholder="Ask anything or type task/answer..." onkeydown="if(event.key==='Enter')asend()">
     <button class="p" onclick="asend()">Send</button>
   </div>
   <div id="voiceModeBar" style="display:none;margin-top:10px">
@@ -138,16 +137,16 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
   <button style="margin-top:10px" onclick="$('am').style.display='none'">Close</button>
 </div></div>
 
-<!-- SCHEDULE AGENT MODAL (FOR ABSENT MEMBERS) -->
+<!-- SCHEDULE AGENT MODAL -->
 <div id="sm" class="md"><div class="box">
-  <h3 style="margin-top:0">Schedule Agent (Absent Member)</h3>
-  <p style="font-size:13px;opacity:.85">Jar koni meeting attend karu shakla nahi, tar tyachya sathi navin meeting schedule kara—message box madhe alert yeil ani email jail.</p>
+  <h3 style="margin-top:0">Schedule Agent (Exact Time Reminder)</h3>
+  <p style="font-size:13px;opacity:.85">Schedule save zalyavar lagech nahi; exact date ani time zalyavar meeting chat box madhe reminder yeil.</p>
   <div style="display:flex;flex-direction:column;gap:8px">
     <select id="absEng"></select>
     <input id="absDate" type="date">
-    <input id="absTime" type="time" value="17:00">
-    <input id="absTopic" placeholder="Site / Topic (ud. PNP Site Review)">
-    <button class="amb" onclick="submitSchedule()">Schedule & Send Message</button>
+    <input id="absTime" type="time" value="10:30">
+    <input id="absTopic" placeholder="Site / Topic (ud. ARC la jayche)">
+    <button class="amb" onclick="submitSchedule()">Save Schedule</button>
   </div>
   <button style="margin-top:10px" onclick="$('sm').style.display='none'">Close</button>
 </div></div>
@@ -242,7 +241,6 @@ socket.on('notes', t => {
   addChatMsg('AI Story Summary', t);
 });
 
-// ---- Captions + "Start" voice trigger ----
 function captions(auto) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { if (!auto) alert('Captions need Google Chrome'); return; }
@@ -270,7 +268,6 @@ socket.on('cap', ({ name, t }) => {
   clearTimeout(capT); capT = setTimeout(() => $('cap').textContent = '', 7000);
 });
 
-// ---- Recording ----
 async function record() {
   if (mr && mr.state === 'recording') { mr.stop(); return; }
   try {
@@ -290,7 +287,6 @@ async function record() {
   } catch (e) { alert('Recording cancelled or permission denied'); }
 }
 
-// ---- WebRTC & Join ----
 function addTile(id, stream, label) {
   let d = $('t_' + id);
   if (!d) {
@@ -358,7 +354,6 @@ async function share() {
   };
 }
 
-// ---- Chat & Message Feed ----
 function addChatMsg(name, m) {
   const p = document.createElement('p');
   p.innerHTML = `<b>${name}:</b> ${m}`;
@@ -373,7 +368,6 @@ function send() {
 }
 socket.on('chat', ({ name, m }) => addChatMsg(name, m));
 
-// ---- AI Agent ("Start" -> 1. Chat Option / 2. Voice Option) ----
 function speakRobot(text) {
   if (!voiceOn) return;
   const svg = $('robotSvg');
@@ -395,7 +389,7 @@ async function openAgent() {
   $('al').innerHTML = '<p>AI Robot connecting...</p>';
   const r = await fetch('/api/agent', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ uid: myUid, email: myEmail, session, message: '' })
+    body: JSON.stringify({ uid: myUid, email: myEmail, session, room: $('room').value.trim() || 'daily-meeting', message: '' })
   }).then(x => x.json());
   $('al').innerHTML = `<p><b>AI Robot:</b> ${r.reply}</p>`;
   speakRobot(r.reply);
@@ -407,7 +401,7 @@ async function asend() {
   $('al').innerHTML += `<p><b>${myName}:</b> ${m}</p>`;
   const r = await fetch('/api/agent', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ uid: myUid, email: myEmail, session, message: m })
+    body: JSON.stringify({ uid: myUid, email: myEmail, session, room: $('room').value.trim() || 'daily-meeting', message: m })
   }).then(x => x.json());
   $('al').innerHTML += `<p><b>AI Robot:</b> ${r.reply}</p>`;
   $('al').scrollTop = $('al').scrollHeight;
@@ -424,9 +418,8 @@ function amic() {
 
 function aspeak() { voiceOn = !voiceOn; $('bsp').textContent = voiceOn ? 'Voice On' : 'Voice Off'; }
 
-// ---- Schedule Agent (Absent Member) ----
 function openSchedule() {
-  $('absDate').value = new Date().toISOString().slice(0, 10);
+  $('absDate').value = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
   $('sm').style.display = 'flex';
 }
 async function submitSchedule() {
@@ -435,15 +428,22 @@ async function submitSchedule() {
   const name = sel.options[sel.selectedIndex]?.text || 'Engineer';
   const schedDate = $('absDate').value;
   const schedTime = $('absTime').value;
-  const topic = $('absTopic').value.trim() || 'Site Follow-up';
+  const topic = $('absTopic').value.trim() || 'ARC la jayche';
+  if (!schedDate || !schedTime) { alert('Date ani Time nivda'); return; }
+
   $('sm').style.display = 'none';
   await fetch('/api/schedule', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name, email, schedDate, schedTime, topic, room: $('room').value.trim() || 'daily-meeting' })
   });
+  alert(`Schedule saved! Exact ${schedTime} vajta meeting chat box madhe reminder yeil.`);
 }
 
-// ---- Tasks Modal ----
+socket.on('schedule_reminder', ({ name, m }) => {
+  addChatMsg(name, m);
+  speakRobot(m.replace('⏰ ', ''));
+});
+
 async function openTasks(title) {
   $('tt').textContent = title; $('tm').style.display = 'flex';
   const d = await fetch('/api/tasks?uid=' + encodeURIComponent(myUid) + '&email=' + encodeURIComponent(myEmail)).then(r => r.json());
