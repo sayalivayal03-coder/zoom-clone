@@ -9,7 +9,10 @@ app.use(express.json({ limit: '50kb' }));
 app.use(express.static('public'));
 
 const hosts = {}, starts = {}, transcripts = {}, sessions = {};
+const scheduledReminders = [];
+const agentState = {};
 
+// ---- Google Sheet Helpers ----
 async function sheet(api, p = {}) {
   const u = new URL(process.env.SHEET_API);
   Object.entries({ ...p, api, key: process.env.API_KEY }).forEach(([k, v]) => u.searchParams.set(k, String(v ?? '')));
@@ -33,11 +36,34 @@ const wrap = fn => async (req, res) => {
   try { res.json(await fn(req)); } catch (e) { res.status(500).json({ error: 'unavailable', why: String(e.message).slice(0, 300) }); }
 };
 
-// Always enable AI Robot Agent (works with built-in smart engine without needing paid API keys)
+// ---- ChatGPT-Style Smart AI Helper (Gemini Free API if set, else smart fallback) ----
+async function askSmartAI(promptText) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: promptText }] }]
+    })
+  });
+  const data = await res.json();
+  return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+}
+
 app.get('/api/config', (q, r) => r.json({ ai: true, password: !!process.env.MEETING_PASSWORD }));
 
 app.get('/api/health', async (q, r) => {
-  const out = { node: process.version, hasSheetApi: !!process.env.SHEET_API, hasKey: !!process.env.API_KEY, ai: true };
+  const out = {
+    node: process.version,
+    hasSheetApi: !!process.env.SHEET_API,
+    hasKey: !!process.env.API_KEY,
+    hasGeminiKey: !!process.env.GEMINI_API_KEY,
+    ai: true
+  };
   try {
     const d = await sheet('list');
     out.sheet = d.error ? 'Apps Script says: ' + d.error + ' (API_KEY does not match)' : 'OK';
@@ -65,13 +91,14 @@ const who = async b => {
     const x = engCache.list[+b.uid]; if (x) return x.email;
   }
   const e = await canon(b.email);
-  if (!e) {
-    throw new Error('Email not found in Engineers sheet.');
-  }
+  if (!e) throw new Error('Email not found in Engineers sheet.');
   return e;
 };
 
-app.get('/api/engineers', wrap(async () => { await canon(''); return { list: engCache.list.map((x, i) => ({ i, name: x.name, email: x.email })) }; }));
+app.get('/api/engineers', wrap(async () => {
+  await canon('');
+  return { list: engCache.list.map((x, i) => ({ i, name: x.name, email: x.email })) };
+}));
 app.get('/api/tasks', wrap(async r => { const e = await who(r.query); return mine(await sheet('list'), e); }));
 app.post('/api/add', wrap(async r => {
   const e = await who(r.body), { text, due } = r.body;
@@ -82,69 +109,130 @@ app.post('/api/status', wrap(async r => {
   return mine(await sheet('status', { id, status, session }), e);
 }));
 
-// ---- Built-in Smart AI Agent (No paid API key needed) ----
-const agentState = {};
+// ---- Full Knowledge + Task + ChatGPT-Style AI Agent ----
 app.post('/api/agent', wrap(async r => {
   const e = await who(r.body);
   const msg = String(r.body.message || '').trim();
   const hr = +new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }).slice(0, 2);
   const ses = r.body.session === 'morning' || r.body.session === 'evening' ? r.body.session : (hr < 14 ? 'morning' : 'evening');
   const data = await sheet('list');
-  const my = (data.tasks || []).filter(t => t.email === e);
+  const allTasks = data.tasks || [];
+  const my = allTasks.filter(t => t.email === e);
   const name = (engCache.list.find(x => x.email === e) || {}).name || 'Engineer';
   const pending = my.filter(t => t.status === 'Pending');
   const st = agentState[e] = agentState[e] || { lastTaskId: null };
-
-  let reply = '';
   const lower = msg.toLowerCase();
 
-  if (!msg) {
-    if (pending.length > 0) {
-      st.lastTaskId = pending[0].id;
-      reply = `Namaskar ${name}! Aj che site che ${name} ne "${pending[0].task}" complete kel ka? (Ho / Nahi bola kiva navin task sanga)`;
-    } else {
-      reply = `Namaskar ${name}! Tumcha aajcha konta site task add karaycha ahe?`;
-    }
-  } else if (st.lastTaskId && (lower.includes('yes') || lower.includes('ho') || lower.includes('done') || lower.includes('zale') || lower.includes('complete'))) {
+  // Task completion / pending quick command when a task question is active
+  if (msg && st.lastTaskId && (lower === 'yes' || lower === 'ho' || lower === 'done' || lower === 'zale' || lower === 'complete')) {
     await sheet('status', { id: st.lastTaskId, status: 'Done', session: ses });
-    const nextPending = pending.filter(t => t.id !== st.lastTaskId);
-    if (nextPending.length > 0) {
-      st.lastTaskId = nextPending[0].id;
-      reply = `Chhan! Te task Done mark kele. Pudhcha task: Aj che site che ${name} ne "${nextPending[0].task}" complete kel ka?`;
-    } else {
-      st.lastTaskId = null;
-      reply = `Shabbas ${name}! Tumche aajche sarva tasks complete zale ahet. Ajun navin kam add karayche ahe ka?`;
-    }
-  } else if (st.lastTaskId && (lower === 'no' || lower === 'nahi' || lower.includes('baki') || lower.includes('pending'))) {
-    await sheet('status', { id: st.lastTaskId, status: 'Pending', session: ses });
     st.lastTaskId = null;
-    reply = `Thik ahe ${name}, te kam Pending thevle ahe. Pudhcha konta task add karaycha ahe?`;
-  } else {
-    const cleanTask = msg.replace(/^(?:mi|me|aj|aaj)\s+/i, '').trim();
-    await sheet('add', { email: e, text: cleanTask, due: '' });
-    reply = `Saved! "${cleanTask}" ha task aajchya list madhe add kela ahe. Sandhyakali mi vicharel: Aj che site che ${name} ne ${cleanTask} complete kel ka?`;
+    const reply = `Chhan ${name}! Tumcha task Done mark kela ahe. Ajun kahi vicharayche ahe ka?`;
+    return { reply, ...mine(await sheet('list'), e) };
   }
 
-  return { reply, ...mine(await sheet('list'), e) };
+  if (msg && st.lastTaskId && (lower === 'no' || lower === 'nahi' || lower === 'baki' || lower === 'pending')) {
+    await sheet('status', { id: st.lastTaskId, status: 'Pending', session: ses });
+    st.lastTaskId = null;
+    const reply = `Thik ahe ${name}, task Pending thevla ahe. Ajun kahi madat havi ahe ka?`;
+    return { reply, ...mine(await sheet('list'), e) };
+  }
+
+  // If user asks anything or gives input: answer with full knowledge + meeting/task context
+  if (msg) {
+    const roomName = String(r.body.room || 'daily-meeting');
+    const roomTranscript = (transcripts[roomName] || []).slice(-30).join('\n');
+    const upcomingSched = scheduledReminders
+      .filter(x => !x.triggered)
+      .map(x => `${x.name} (${x.schedDate} ${x.schedTime}): ${x.topic}`)
+      .join('; ');
+
+    const contextPrompt = `You are a highly capable AI Meeting, Site/Work, and General Knowledge Assistant (like ChatGPT).
+User: ${name} | Session: ${ses} | Current Time (IST): ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}.
+User's Tasks: ${JSON.stringify(my.map(t => ({ task: t.task, status: t.status, due: t.due, added: t.added })))}.
+Team Tasks Today: ${JSON.stringify(allTasks.filter(t => t.email !== e).map(t => ({ name: t.name, task: t.task, status: t.status, due: t.due })))}.
+Scheduled Reminders: ${upcomingSched || 'None'}.
+Recent Meeting Captions:
+${roomTranscript || 'None yet'}
+
+Instructions:
+- Answer ANY general knowledge, technical, coding, formula, business, or work question clearly and helpfully like ChatGPT.
+- Also answer questions about tasks, team status, schedules, or meeting discussion accurately from the context above.
+- Reply naturally in the same language style as the user (Marathi, English, or Hinglish).
+
+User Message: ${msg}`;
+
+    try {
+      const aiReply = await askSmartAI(contextPrompt);
+      if (aiReply) {
+        return { reply: aiReply, ...mine(data, e) };
+      }
+    } catch (err) {}
+
+    // Fallback when GEMINI_API_KEY is not set: add task & give clear guidance
+    const cleanTask = msg.replace(/^(?:mi|me|aj|aaj)\s+/i, '').trim();
+    await sheet('add', { email: e, text: cleanTask, due: '' });
+    return {
+      reply: `Task saved: "${cleanTask}". Note: Saglya general/kamachya prashnanchi ChatGPT sarakhi full uttare havya aslyas Render madhe GEMINI_API_KEY add kara.`,
+      ...mine(await sheet('list'), e)
+    };
+  }
+
+  // Initial greeting when opening AI Agent
+  if (pending.length > 0) {
+    st.lastTaskId = pending[0].id;
+    return {
+      reply: `Namaskar ${name}! "${pending[0].task}" ha task complete zala ka? (Ho / Nahi bola kiva kontahi prashna vichara.)`,
+      ...mine(data, e)
+    };
+  }
+
+  return {
+    reply: `Namaskar ${name}! Mi tumcha AI Agent ahe. Kamache, site che, tasks che, kiva kontehi general prashna vichara.`,
+    ...mine(data, e)
+  };
 }));
 
-// ---- Schedule Agent for Absent Members ----
+// ---- Schedule Agent: Save now, trigger ONLY at exact scheduled date & IST time ----
 app.post('/api/schedule', wrap(async r => {
   const { name, email, schedDate, schedTime, topic, room } = r.body;
   if (process.env.SHEET_API) {
     await sheet('schedule', { name, email, schedDate, schedTime, topic });
   }
-  const msg = `📅 AI SCHEDULE AGENT: ${name} aajchi meeting attend karu shakle nahit, tyamule "${topic || 'Site Review'}" sathi navin meeting ${schedDate} roji ${schedTime} vajta schedule keli ahe.`;
-  if (room) io.to(room).emit('chat', { name: 'AI Schedule Agent', m: msg });
-  return { ok: true, message: msg };
+  scheduledReminders.push({
+    id: Date.now() + '_' + Math.random(),
+    name: name || 'Team Member',
+    email: email || '',
+    schedDate: schedDate || '',
+    schedTime: schedTime || '',
+    topic: topic || 'Site Visit',
+    room: room || 'daily-meeting',
+    triggered: false
+  });
+  return { ok: true };
 }));
 
+setInterval(() => {
+  const now = new Date();
+  const todayIST = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }); // yyyy-MM-dd
+  const timeIST = now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }); // HH:mm
+
+  scheduledReminders.forEach(item => {
+    if (!item.triggered && item.schedDate === todayIST && item.schedTime === timeIST) {
+      item.triggered = true;
+      const msg = `⏰ REMINDER (${item.schedTime}): ${item.name} — ${item.topic}`;
+      io.to(item.room).emit('schedule_reminder', { name: 'AI Schedule Agent', m: msg });
+    }
+  });
+}, 10000);
+
+// ---- Story Summary & Report ----
 function buildStorySummary(lines, ses) {
   if (!lines.length) return 'Aajchya meeting madhe ajun kontehi captions/notes record zalele nahit.';
   const dateStr = new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' });
   let story = `📖 AI Meeting Story Summary (${dateStr} - ${ses || 'Session'}):\n\n`;
-  story += `Aajchya engineering meeting madhe team sobat pudhil pramane charcha zhali:\n`;
-  lines.forEach((line, i) => {
+  story += `Aajchya meeting madhe team sobat pudhil pramane charcha zhali:\n`;
+  lines.forEach((line) => {
     story += `• ${line}\n`;
   });
   story += `\nSarva mudde ani site tasks AI Agent ne Google Sheet madhe nondavle ahet.`;
