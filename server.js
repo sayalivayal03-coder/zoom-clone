@@ -36,17 +36,21 @@ const wrap = fn => async (req, res) => {
   try { res.json(await fn(req)); } catch (e) { res.status(500).json({ error: 'unavailable', why: String(e.message).slice(0, 300) }); }
 };
 
-// ---- ChatGPT-Style Smart AI Helper (Gemini API with model fallback) ----
+// ---- ChatGPT-Style Smart AI Helper (Gemini API with updated models) ----
 async function askSmartAI(promptText) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return { text: null, reason: 'GEMINI_API_KEY missing in Render' };
 
-  const models = [process.env.GEMINI_MODEL || 'gemini-2.5-flash', 'gemini-2.0-flash'];
+  const models = [
+    process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+    'gemini-3.8-flash'
+  ];
   let lastErr = '';
 
   for (const model of models) {
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const cleanModel = String(model).replace(/^models\//, '');
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
