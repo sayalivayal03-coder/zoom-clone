@@ -36,22 +36,37 @@ const wrap = fn => async (req, res) => {
   try { res.json(await fn(req)); } catch (e) { res.status(500).json({ error: 'unavailable', why: String(e.message).slice(0, 300) }); }
 };
 
-// ---- ChatGPT-Style Smart AI Helper (Gemini Free API if set, else smart fallback) ----
+// ---- ChatGPT-Style Smart AI Helper (Gemini API with model fallback) ----
 async function askSmartAI(promptText) {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return null;
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  if (!apiKey) return { text: null, reason: 'GEMINI_API_KEY missing in Render' };
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: promptText }] }]
-    })
-  });
-  const data = await res.json();
-  return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+  const models = [process.env.GEMINI_MODEL || 'gemini-2.5-flash', 'gemini-2.0-flash'];
+  let lastErr = '';
+
+  for (const model of models) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: promptText }] }]
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        lastErr = data?.error?.message || `HTTP ${res.status}`;
+        continue;
+      }
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (text) return { text, reason: '' };
+      lastErr = 'Empty response from model';
+    } catch (e) {
+      lastErr = String(e.message || e);
+    }
+  }
+  return { text: null, reason: lastErr || 'AI request failed' };
 }
 
 app.get('/api/config', (q, r) => r.json({ ai: true, password: !!process.env.MEETING_PASSWORD }));
@@ -123,7 +138,7 @@ app.post('/api/agent', wrap(async r => {
   const st = agentState[e] = agentState[e] || { lastTaskId: null };
   const lower = msg.toLowerCase();
 
-  // Task completion / pending quick command when a task question is active
+  // 1. Task Done / Pending quick update when a task prompt is active
   if (msg && st.lastTaskId && (lower === 'yes' || lower === 'ho' || lower === 'done' || lower === 'zale' || lower === 'complete')) {
     await sheet('status', { id: st.lastTaskId, status: 'Done', session: ses });
     st.lastTaskId = null;
@@ -138,7 +153,24 @@ app.post('/api/agent', wrap(async r => {
     return { reply, ...mine(await sheet('list'), e) };
   }
 
-  // If user asks anything or gives input: answer with full knowledge + meeting/task context
+  // 2. Explicit Task Add ("task: ...", "add task: ...", "task add ...", "kam add ...")
+  const explicitTaskMatch = msg.match(/^(?:add\s+task|task\s*add|kam\s*add|task|kam)\s*[:\-]?\s*(.+)$/i);
+  const looksLikeQuestion =
+    /\?/.test(msg) ||
+    /\b(kay|kasa|ka|kuthe|kevha|kon|koni|kitva|kiti|mhnje|mhantat|what|why|how|when|where|who|which|explain|meaning|define|tell me)\b/i.test(msg);
+
+  if (msg && explicitTaskMatch && !looksLikeQuestion) {
+    const cleanTask = explicitTaskMatch[1].trim();
+    if (cleanTask) {
+      await sheet('add', { email: e, text: cleanTask, due: '' });
+      return {
+        reply: `Task add kela: "${cleanTask}".`,
+        ...mine(await sheet('list'), e)
+      };
+    }
+  }
+
+  // 3. Answer ANY question or message directly with full context (no accidental question-to-task saving)
   if (msg) {
     const roomName = String(r.body.room || 'daily-meeting');
     const roomTranscript = (transcripts[roomName] || []).slice(-30).join('\n');
@@ -147,7 +179,7 @@ app.post('/api/agent', wrap(async r => {
       .map(x => `${x.name} (${x.schedDate} ${x.schedTime}): ${x.topic}`)
       .join('; ');
 
-    const contextPrompt = `You are a highly capable AI Meeting, Site/Work, and General Knowledge Assistant (like ChatGPT).
+    const contextPrompt = `You are a helpful AI Meeting, Site/Work, and General Knowledge Assistant (like ChatGPT).
 User: ${name} | Session: ${ses} | Current Time (IST): ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}.
 User's Tasks: ${JSON.stringify(my.map(t => ({ task: t.task, status: t.status, due: t.due, added: t.added })))}.
 Team Tasks Today: ${JSON.stringify(allTasks.filter(t => t.email !== e).map(t => ({ name: t.name, task: t.task, status: t.status, due: t.due })))}.
@@ -156,29 +188,24 @@ Recent Meeting Captions:
 ${roomTranscript || 'None yet'}
 
 Instructions:
-- Answer ANY general knowledge, technical, coding, formula, business, or work question clearly and helpfully like ChatGPT.
-- Also answer questions about tasks, team status, schedules, or meeting discussion accurately from the context above.
-- Reply naturally in the same language style as the user (Marathi, English, or Hinglish).
+- Directly answer ANY question the user asks (meanings/abbreviations, general knowledge, coding, Excel/Google Sheets, construction/site work, or meeting/task/schedule questions) clearly and concisely like ChatGPT.
+- Match the user's language style (Marathi, English, or Hinglish).
+- Do NOT save normal questions as tasks.
 
 User Message: ${msg}`;
 
-    try {
-      const aiReply = await askSmartAI(contextPrompt);
-      if (aiReply) {
-        return { reply: aiReply, ...mine(data, e) };
-      }
-    } catch (err) {}
+    const ai = await askSmartAI(contextPrompt);
+    if (ai.text) {
+      return { reply: ai.text, ...mine(data, e) };
+    }
 
-    // Fallback when GEMINI_API_KEY is not set: add task & give clear guidance
-    const cleanTask = msg.replace(/^(?:mi|me|aj|aaj)\s+/i, '').trim();
-    await sheet('add', { email: e, text: cleanTask, due: '' });
     return {
-      reply: `Task saved: "${cleanTask}". Note: Saglya general/kamachya prashnanchi ChatGPT sarakhi full uttare havya aslyas Render madhe GEMINI_API_KEY add kara.`,
-      ...mine(await sheet('list'), e)
+      reply: `AI uttar deta ale nahi (${ai.reason}). Task add karaycha asel tar "task: [tumche kam]" asa liha.`,
+      ...mine(data, e)
     };
   }
 
-  // Initial greeting when opening AI Agent
+  // 4. Initial greeting when opening AI Agent
   if (pending.length > 0) {
     st.lastTaskId = pending[0].id;
     return {
@@ -188,7 +215,7 @@ User Message: ${msg}`;
   }
 
   return {
-    reply: `Namaskar ${name}! Mi tumcha AI Agent ahe. Kamache, site che, tasks che, kiva kontehi general prashna vichara.`,
+    reply: `Namaskar ${name}! Mi tumcha AI Agent ahe. Kontehi prashna vichara kiva task add karaycha asel tar "task: [kam]" asa liha.`,
     ...mine(data, e)
   };
 }));
