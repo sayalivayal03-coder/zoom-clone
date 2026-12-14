@@ -36,29 +36,43 @@ const wrap = fn => async (req, res) => {
   try { res.json(await fn(req)); } catch (e) { res.status(500).json({ error: 'unavailable', why: String(e.message).slice(0, 300) }); }
 };
 
-// ---- ChatGPT-Style Smart AI Helper ----
+// ---- Fast Smart AI Helper (gemini-3.5-flash-lite + fallback) ----
 async function askSmartAI(promptText) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return { text: null, reason: 'GEMINI_API_KEY missing in Render' };
 
-  const model = String(process.env.GEMINI_MODEL || 'gemini-2.5-flash').replace(/^models\//, '');
-  try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: promptText }] }],
-        generationConfig: { maxOutputTokens: 600, temperature: 0.4 }
-      })
-    });
-    const data = await res.json();
-    if (!res.ok) return { text: null, reason: data?.error?.message || `HTTP ${res.status}` };
-    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    return text ? { text, reason: '' } : { text: null, reason: 'Empty response from model' };
-  } catch (e) {
-    return { text: null, reason: String(e.message || e) };
+  const models = [
+    process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+    'gemini-3.5-flash-lite',
+    'gemini-3.8-flash'
+  ];
+  const uniqueModels = [...new Set(models.map(m => String(m || '').replace(/^models\//, '').trim()).filter(Boolean))];
+  let lastErr = '';
+
+  for (const model of uniqueModels) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: promptText }] }],
+          generationConfig: { maxOutputTokens: 600, temperature: 0.4 }
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        lastErr = data?.error?.message || `HTTP ${res.status}`;
+        continue;
+      }
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (text) return { text, reason: '' };
+      lastErr = 'Empty response from model';
+    } catch (e) {
+      lastErr = String(e.message || e);
+    }
   }
+  return { text: null, reason: lastErr || 'AI request failed' };
 }
 
 app.get('/api/config', (q, r) => r.json({ ai: true, password: !!process.env.MEETING_PASSWORD }));
@@ -137,7 +151,7 @@ app.post('/api/recording', wrap(async r => {
   return { ok: true };
 }));
 
-// ---- ChatGPT-Style AI Agent (Answers Anything Like ChatGPT + Task Add) ----
+// ---- Direct & Fast AI Agent (Answers Anything + Explicit Task Add) ----
 app.post('/api/agent', wrap(async r => {
   const e = await who(r.body);
   const msg = String(r.body.message || '').trim();
@@ -161,7 +175,6 @@ app.post('/api/agent', wrap(async r => {
     return { reply: `Pending thevla ${name}.`, ...mine(d, e) };
   }
 
-  // Only save as task when user explicitly starts with "task:" or "add task:"
   const explicitTaskMatch = msg.match(/^(?:add\s+task|task)\s*:\s*(.+)$/i);
   if (msg && explicitTaskMatch) {
     const cleanTask = explicitTaskMatch[1].trim();
@@ -171,11 +184,10 @@ app.post('/api/agent', wrap(async r => {
     }
   }
 
-  // For ANY question or prompt, act like ChatGPT and answer directly
   if (msg) {
     const roomName = String(r.body.room || 'daily-meeting');
     const roomTranscript = (transcripts[roomName] || []).slice(-12).join('\n');
-    const prompt = `You are ChatGPT—helpful, clear, intelligent, and direct. Answer whatever the user asks in detail or concisely as needed, using the same language style as the user (Marathi, English, or Hinglish). Never treat questions as tasks.
+    const prompt = `You are a helpful, clear, direct AI assistant. Answer whatever the user asks completely and naturally in the user's language (Marathi, English, or Hinglish). Never treat questions as tasks.
 Current IST Date & Time: ${istFull}
 User: ${name} (${ses})
 Recent Meeting Context: ${roomTranscript || 'None'}
@@ -192,7 +204,7 @@ User: ${msg}`;
     st.lastTaskId = pending[0].id;
     return { reply: `Namaskar ${name}! "${pending[0].task}" zala ka? (Ho/Nahi kiva kontahi prashna vichara)`, ...mine(data, e) };
   }
-  return { reply: `Namaskar ${name}! Mi ChatGPT sarkha ready ahe—kahi hi vichara (kiva task sathi "task: ..." liha).`, ...mine(data, e) };
+  return { reply: `Namaskar ${name}! Mi ready ahe—kahi hi vichara (kiva task sathi "task: ..." liha).`, ...mine(data, e) };
 }));
 
 // ---- Schedule Agent: Save now, trigger ONLY at exact scheduled date & IST time ----
