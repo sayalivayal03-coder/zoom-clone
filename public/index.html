@@ -54,7 +54,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
   <input id="room" placeholder="Room name" value="daily-meeting">
   <input id="pass" type="password" placeholder="Meeting password" style="display:none">
   <button class="p" onclick="start()">Join</button>
-  <small style="opacity:.8">Say <b>"Start"</b> anytime in meeting to open AI Chat & Voice options.</small>
+  <small style="opacity:.8">Say <b>"Start"</b> anytime in meeting to open ChatGPT AI Box.</small>
   <small id="err" style="color:#f87171"></small>
 </div>
 
@@ -72,7 +72,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
           <circle class="eye" cx="76" cy="52" r="8" fill="#22D3EE" />
           <ellipse class="mouth" cx="60" cy="74" rx="16" ry="4" fill="#38BDF8" />
         </svg>
-        <div id="robotLabel" style="font-size:12px;color:#38bdf8;font-weight:bold">Auto Recording & Listening...</div>
+        <div id="robotLabel" style="font-size:12px;color:#38bdf8;font-weight:bold">Screen + Audio Recording Ready</div>
         <span>AI Robot Agent (Present)</span>
       </div>
     </div>
@@ -87,7 +87,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
       <button id="binv" onclick="invite()">Invite</button>
       <button id="bcap" onclick="captions()">Captions</button>
       <button id="bnotes" class="teal" onclick="socket.emit('notes')">AI Story</button>
-      <button id="bagent" class="p" onclick="openAgent()">AI Agent ("Start")</button>
+      <button id="bagent" class="p" onclick="openAgent()">ChatGPT AI ("Start")</button>
       <button class="amb" onclick="openSchedule()">Schedule Agent</button>
       <button class="p" onclick="openTasks('Today\'s work')">Today's work</button>
       <button class="off" onclick="leaveMeeting()">Leave</button>
@@ -117,10 +117,10 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
   <button style="margin-top:10px" onclick="$('tm').style.display='none'">Close</button>
 </div></div>
 
-<!-- SMALL COMPACT AI AGENT MINI-BOX -->
+<!-- SMALL COMPACT CHATGPT-STYLE AI BOX -->
 <div id="am" style="display:none;position:fixed;right:16px;bottom:68px;width:300px;max-width:92vw;background:var(--card);border:1px solid #38bdf8;border-radius:12px;padding:10px;z-index:20;box-shadow:0 8px 24px #000a">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-    <span style="font-size:13px;font-weight:700;color:#38bdf8">🤖 AI Agent (Fast)</span>
+    <span style="font-size:13px;font-weight:700;color:#38bdf8">🤖 ChatGPT AI</span>
     <div style="display:flex;gap:4px">
       <button style="padding:3px 7px;font-size:11px" onclick="amic()">Mic</button>
       <button id="bsp" style="padding:3px 7px;font-size:11px" onclick="aspeak()">Voice</button>
@@ -129,7 +129,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
   </div>
   <div id="al" style="max-height:170px;overflow:auto;font-size:12px;line-height:1.35"></div>
   <div class="rowf" style="margin:8px 0 0;gap:4px">
-    <input id="ain" style="padding:6px 8px;font-size:12px" placeholder="Ask or task: ..." onkeydown="if(event.key==='Enter')asend()">
+    <input id="ain" style="padding:6px 8px;font-size:12px" placeholder="Kahi hi vichara..." onkeydown="if(event.key==='Enter')asend()">
     <button class="p" style="padding:6px 10px;font-size:12px" onclick="asend()">Go</button>
   </div>
 </div>
@@ -166,7 +166,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
 <script>
 const socket = io(), pcs = {};
 const cfg = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
-let local, myName, myEmail, myUid = '', R = [], conf = {}, t0 = null, handUp = false, capOn = false, rec, autoRec, autoChunks = [], recStart = 0, recSent = false, capT, voiceOn = true, engList = [];
+let local, screenStream, recStream, myName, myEmail, myUid = '', R = [], conf = {}, t0 = null, handUp = false, capOn = false, rec, autoRec, autoChunks = [], recStart = 0, recSent = false, capT, voiceOn = true, engList = [];
 const $ = id => document.getElementById(id);
 const q = new URLSearchParams(location.search), session = q.get('session') || '';
 if (q.get('room')) $('room').value = q.get('room');
@@ -243,7 +243,7 @@ function captions(auto) {
   if (!SR) { if (!auto) alert('Captions need Google Chrome'); return; }
   capOn = !capOn; $('bcap').textContent = capOn ? 'Captions on' : 'Captions';
   if (!capOn) { rec && rec.stop(); $('robotLabel').textContent = 'Captions Off'; return; }
-  $('robotLabel').textContent = 'Auto Recording & Listening...';
+  $('robotLabel').textContent = 'Recording Screen + Audio...';
   rec = new SR(); rec.continuous = true; rec.lang = 'mr-IN';
   rec.onresult = e => {
     const t = e.results[e.results.length - 1][0].transcript.trim();
@@ -265,29 +265,43 @@ socket.on('cap', ({ name, t }) => {
   clearTimeout(capT); capT = setTimeout(() => $('cap').textContent = '', 7000);
 });
 
-// ---- Automatic Meeting Recording for Every Attendee + Save to Google Sheet ----
-function startAutoRecording(stream) {
+// ---- Full Screen + Audio Recording for Every Attendee + Save to Sheet/Drive ----
+async function startFullScreenRecording(camAudioStream) {
   try {
     recSent = false;
     autoChunks = [];
     recStart = Date.now();
-    const audioOnly = new MediaStream(stream.getAudioTracks());
-    if (!audioOnly.getAudioTracks().length) return;
-    autoRec = new MediaRecorder(audioOnly);
+    let combinedTracks = [];
+
+    if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) {
+      try {
+        screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        combinedTracks = combinedTracks.concat(screenStream.getVideoTracks(), screenStream.getAudioTracks());
+      } catch (e) {}
+    }
+
+    if (camAudioStream && camAudioStream.getAudioTracks().length) {
+      combinedTracks = combinedTracks.concat(camAudioStream.getAudioTracks());
+    }
+
+    if (!combinedTracks.length) return;
+    recStream = new MediaStream(combinedTracks);
+    const preferredMime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
+      ? 'video/webm;codecs=vp9,opus'
+      : (MediaRecorder.isTypeSupported('video/webm') ? 'video/webm' : '');
+
+    autoRec = preferredMime ? new MediaRecorder(recStream, { mimeType: preferredMime }) : new MediaRecorder(recStream);
     autoRec.ondataavailable = e => { if (e.data && e.data.size > 0) autoChunks.push(e.data); };
     autoRec.start(5000);
+    $('robotLabel').textContent = 'Recording Screen + Audio...';
   } catch (e) {}
 }
 
-function finishAutoRecordingAndSaveSheet() {
-  if (recSent || !recStart) return;
+function sendRecordingPayload(base64Data, mimeType, totalBytes) {
+  if (recSent) return;
   recSent = true;
-  const durSec = Math.max(1, Math.round((Date.now() - recStart) / 1000));
-  const totalBytes = autoChunks.reduce((sum, b) => sum + (b.size || 0), 0);
+  const durSec = recStart ? Math.max(1, Math.round((Date.now() - recStart) / 1000)) : 0;
   const room = $('room').value.trim() || 'daily-meeting';
-  if (autoRec && autoRec.state !== 'inactive') {
-    try { autoRec.stop(); } catch (e) {}
-  }
   const payload = JSON.stringify({
     uid: myUid,
     email: myEmail,
@@ -295,14 +309,40 @@ function finishAutoRecordingAndSaveSheet() {
     room,
     session,
     durationSec: durSec,
-    sizeKB: Math.round(totalBytes / 1024),
-    recordedAtIST: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
+    sizeKB: Math.round((totalBytes || 0) / 1024),
+    recordedAtIST: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
+    mimeType: mimeType || 'video/webm',
+    audioBase64: base64Data || ''
   });
-  if (navigator.sendBeacon) {
-    navigator.sendBeacon('/api/recording', new Blob([payload], { type: 'application/json' }));
-  } else {
-    fetch('/api/recording', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload }).catch(() => {});
+  fetch('/api/recording', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload }).catch(() => {});
+}
+
+function finishAutoRecordingAndSaveSheet() {
+  if (recSent || !recStart) return;
+  const totalBytes = autoChunks.reduce((sum, b) => sum + (b.size || 0), 0);
+  const mimeType = autoRec?.mimeType || 'video/webm';
+
+  if (screenStream) {
+    screenStream.getTracks().forEach(tr => { try { tr.stop(); } catch (e) {} });
   }
+
+  if (autoRec && autoRec.state !== 'inactive') {
+    autoRec.onstop = () => {
+      const blob = new Blob(autoChunks, { type: mimeType });
+      if (blob.size > 0 && blob.size < 25 * 1024 * 1024) {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const base64 = String(reader.result || '').split(',')[1] || '';
+          sendRecordingPayload(base64, mimeType, blob.size);
+        };
+        reader.readAsDataURL(blob);
+      } else {
+        sendRecordingPayload('', mimeType, totalBytes);
+      }
+    };
+    try { autoRec.stop(); return; } catch (e) {}
+  }
+  sendRecordingPayload('', mimeType, totalBytes);
 }
 
 window.addEventListener('pagehide', finishAutoRecordingAndSaveSheet);
@@ -310,7 +350,7 @@ window.addEventListener('beforeunload', finishAutoRecordingAndSaveSheet);
 
 function leaveMeeting() {
   finishAutoRecordingAndSaveSheet();
-  setTimeout(() => location.reload(), 200);
+  setTimeout(() => location.reload(), 600);
 }
 
 function addTile(id, stream, label) {
@@ -358,7 +398,7 @@ async function start() {
     $('join').style.display = 'none'; $('app').style.display = 'flex';
     addTile('me', local, myName + ' (You)');
     socket.emit('join', { room: $('room').value.trim() || 'daily-meeting', name: myName, email: myEmail, uid: myUid, session, pass: $('pass').value });
-    startAutoRecording(local);
+    await startFullScreenRecording(local);
     captions(true);
   } catch (e) { $('err').textContent = 'Camera/Mic permission required: ' + e.message; }
 }
@@ -421,7 +461,7 @@ async function openAgent() {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ uid: myUid, email: myEmail, session, room: $('room').value.trim() || 'daily-meeting', message: '' })
   }).then(x => x.json());
-  $('al').innerHTML = `<p><b>AI:</b> ${r.reply}</p>`;
+  $('al').innerHTML = `<p><b>ChatGPT:</b> ${r.reply}</p>`;
   speakRobot(r.reply);
   $('ain').focus();
 }
@@ -434,7 +474,7 @@ async function asend() {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ uid: myUid, email: myEmail, session, room: $('room').value.trim() || 'daily-meeting', message: m })
   }).then(x => x.json());
-  $('al').innerHTML += `<p><b>AI:</b> ${r.reply}</p>`;
+  $('al').innerHTML += `<p><b>ChatGPT:</b> ${r.reply}</p>`;
   $('al').scrollTop = $('al').scrollHeight;
   speakRobot(r.reply);
 }
@@ -450,11 +490,11 @@ function amic() {
   r.onresult = e => {
     const spoken = e.results[0][0].transcript.trim();
     $('ain').value = spoken;
-    $('ain').placeholder = 'Ask or task: ...';
+    $('ain').placeholder = 'Kahi hi vichara...';
     if (spoken) asend();
   };
-  r.onerror = () => { $('ain').placeholder = 'Ask or task: ...'; };
-  r.onend = () => { $('ain').placeholder = 'Ask or task: ...'; };
+  r.onerror = () => { $('ain').placeholder = 'Kahi hi vichara...'; };
+  r.onend = () => { $('ain').placeholder = 'Kahi hi vichara...'; };
   r.start();
 }
 
