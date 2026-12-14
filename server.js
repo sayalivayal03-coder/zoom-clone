@@ -36,42 +36,32 @@ const wrap = fn => async (req, res) => {
   try { res.json(await fn(req)); } catch (e) { res.status(500).json({ error: 'unavailable', why: String(e.message).slice(0, 300) }); }
 };
 
-// ---- Fast ChatGPT-Style Smart AI Helper ----
+// ---- Fast Within-Seconds AI Helper ----
 async function askSmartAI(promptText) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return { text: null, reason: 'GEMINI_API_KEY missing in Render' };
 
-  const models = [
-    process.env.GEMINI_MODEL || 'gemini-2.5-flash',
-    'gemini-3.8-flash'
-  ];
-  let lastErr = '';
-
-  for (const model of models) {
-    try {
-      const cleanModel = String(model).replace(/^models\//, '');
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: promptText }] }],
-          generationConfig: { maxOutputTokens: 250, temperature: 0.4 }
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        lastErr = data?.error?.message || `HTTP ${res.status}`;
-        continue;
-      }
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-      if (text) return { text, reason: '' };
-      lastErr = 'Empty response from model';
-    } catch (e) {
-      lastErr = String(e.message || e);
+  const model = String(process.env.GEMINI_MODEL || 'gemini-2.5-flash').replace(/^models\//, '');
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: promptText }] }],
+        generationConfig: { maxOutputTokens: 450, temperature: 0.3 }
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      return { text: null, reason: data?.error?.message || `HTTP ${res.status}` };
     }
+    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    if (text) return { text, reason: '' };
+    return { text: null, reason: 'Empty response from model' };
+  } catch (e) {
+    return { text: null, reason: String(e.message || e) };
   }
-  return { text: null, reason: lastErr || 'AI request failed' };
 }
 
 app.get('/api/config', (q, r) => r.json({ ai: true, password: !!process.env.MEETING_PASSWORD }));
@@ -148,17 +138,18 @@ app.post('/api/recording', wrap(async r => {
   return { ok: true };
 }));
 
-// ---- Fast Knowledge + Task + ChatGPT-Style AI Agent ----
+// ---- Fast Within-Seconds AI Agent (Answers Anything + Task Add) ----
 app.post('/api/agent', wrap(async r => {
   const e = await who(r.body);
   const msg = String(r.body.message || '').trim();
-  const hr = +new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }).slice(0, 2);
+  const now = new Date();
+  const istFull = now.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' });
+  const hr = +now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }).slice(0, 2);
   const ses = r.body.session === 'morning' || r.body.session === 'evening' ? r.body.session : (hr < 14 ? 'morning' : 'evening');
   const name = (engCache.list.find(x => x.email === e) || {}).name || 'Engineer';
   const st = agentState[e] = agentState[e] || { lastTaskId: null };
   const lower = msg.toLowerCase();
 
-  // 1. Task Done / Pending quick update
   if (msg && st.lastTaskId && (lower === 'yes' || lower === 'ho' || lower === 'done' || lower === 'zale' || lower === 'complete')) {
     const d = await sheet('status', { id: st.lastTaskId, status: 'Done', session: ses });
     st.lastTaskId = null;
@@ -171,11 +162,10 @@ app.post('/api/agent', wrap(async r => {
     return { reply: `Pending thevla ${name}.`, ...mine(d, e) };
   }
 
-  // 2. Explicit Task Add ("task: ...", "add task: ...", "task add ...", "kam add ...")
   const explicitTaskMatch = msg.match(/^(?:add\s+task|task\s*add|kam\s*add|task|kam)\s*[:\-]?\s*(.+)$/i);
   const looksLikeQuestion =
     /\?/.test(msg) ||
-    /\b(kay|kasa|ka|kuthe|kevha|kon|koni|kitva|kiti|mhnje|mhantat|what|why|how|when|where|who|which|explain|meaning|define|tell me)\b/i.test(msg);
+    /\b(kay|kasa|ka|kuthe|kevha|kon|koni|kitva|kiti|mhnje|mhantat|what|why|how|when|where|who|which|explain|meaning|define|tell me|time|vel|vajle)\b/i.test(msg);
 
   if (msg && explicitTaskMatch && !looksLikeQuestion) {
     const cleanTask = explicitTaskMatch[1].trim();
@@ -185,20 +175,19 @@ app.post('/api/agent', wrap(async r => {
     }
   }
 
-  // 3. Direct & Fast Answer for Any Question
   if (msg) {
     const roomName = String(r.body.room || 'daily-meeting');
-    const roomTranscript = (transcripts[roomName] || []).slice(-15).join('\n');
-    const prompt = `Answer fast, direct, and concise (like ChatGPT). Match user's language (Marathi/English/Hinglish). Do not save questions as tasks.
-User: ${name} (${ses}) | Captions: ${roomTranscript || 'None'}
-Question/Input: ${msg}`;
+    const roomTranscript = (transcripts[roomName] || []).slice(-10).join('\n');
+    const prompt = `Give a fast, direct, complete answer (like ChatGPT). Reply in the user's language (Marathi, English, or Hinglish). Do NOT save questions as tasks.
+Current IST: ${istFull} | User: ${name} (${ses})
+Recent Captions: ${roomTranscript || 'None'}
+User: ${msg}`;
 
     const ai = await askSmartAI(prompt);
     if (ai.text) return { reply: ai.text };
     return { reply: `AI uttar deta ale nahi (${ai.reason}). Task add karaycha asel tar "task: [kam]" liha.` };
   }
 
-  // 4. Initial greeting when opening small AI box
   const data = await sheet('list');
   const pending = (data.tasks || []).filter(t => t.email === e && t.status === 'Pending');
   if (pending.length > 0) {
