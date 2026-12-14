@@ -5,7 +5,7 @@ const { Server } = require('socket.io');
 const app = express();
 const srv = http.createServer(app);
 const io = new Server(srv);
-app.use(express.json({ limit: '50kb' }));
+app.use(express.json({ limit: '45mb' }));
 app.use(express.static('public'));
 
 const hosts = {}, starts = {}, transcripts = {}, sessions = {};
@@ -36,7 +36,7 @@ const wrap = fn => async (req, res) => {
   try { res.json(await fn(req)); } catch (e) { res.status(500).json({ error: 'unavailable', why: String(e.message).slice(0, 300) }); }
 };
 
-// ---- Fast Within-Seconds AI Helper ----
+// ---- ChatGPT-Style Smart AI Helper ----
 async function askSmartAI(promptText) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return { text: null, reason: 'GEMINI_API_KEY missing in Render' };
@@ -49,16 +49,13 @@ async function askSmartAI(promptText) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         contents: [{ parts: [{ text: promptText }] }],
-        generationConfig: { maxOutputTokens: 450, temperature: 0.3 }
+        generationConfig: { maxOutputTokens: 600, temperature: 0.4 }
       })
     });
     const data = await res.json();
-    if (!res.ok) {
-      return { text: null, reason: data?.error?.message || `HTTP ${res.status}` };
-    }
+    if (!res.ok) return { text: null, reason: data?.error?.message || `HTTP ${res.status}` };
     const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    if (text) return { text, reason: '' };
-    return { text: null, reason: 'Empty response from model' };
+    return text ? { text, reason: '' } : { text: null, reason: 'Empty response from model' };
   } catch (e) {
     return { text: null, reason: String(e.message || e) };
   }
@@ -119,26 +116,28 @@ app.post('/api/status', wrap(async r => {
   return mine(await sheet('status', { id, status, session }), e);
 }));
 
-// ---- Save Auto-Recording Metadata to Google Sheet ----
+// ---- Save Full Screen+Audio Recording Metadata/File to Google Sheet ----
 app.post('/api/recording', wrap(async r => {
-  const { name, email, uid, room, session, durationSec, sizeKB, recordedAtIST } = r.body || {};
+  const { name, email, uid, room, session, durationSec, sizeKB, recordedAtIST, audioBase64, mimeType } = r.body || {};
   let resolvedEmail = email || '';
   try { resolvedEmail = await who({ uid, email }); } catch (e) {}
   if (process.env.SHEET_API) {
-    await sheet('recording', {
+    await sheetPost('recording', {
       email: resolvedEmail,
       name: name || '',
       room: room || 'daily-meeting',
       session: session || '',
       durationSec: durationSec || 0,
       sizeKB: sizeKB || 0,
-      recordedAtIST: recordedAtIST || ''
+      recordedAtIST: recordedAtIST || '',
+      mimeType: mimeType || 'video/webm',
+      audioBase64: audioBase64 || ''
     }).catch(() => {});
   }
   return { ok: true };
 }));
 
-// ---- Fast Within-Seconds AI Agent (Answers Anything + Task Add) ----
+// ---- ChatGPT-Style AI Agent (Answers Anything Like ChatGPT + Task Add) ----
 app.post('/api/agent', wrap(async r => {
   const e = await who(r.body);
   const msg = String(r.body.message || '').trim();
@@ -162,12 +161,9 @@ app.post('/api/agent', wrap(async r => {
     return { reply: `Pending thevla ${name}.`, ...mine(d, e) };
   }
 
-  const explicitTaskMatch = msg.match(/^(?:add\s+task|task\s*add|kam\s*add|task|kam)\s*[:\-]?\s*(.+)$/i);
-  const looksLikeQuestion =
-    /\?/.test(msg) ||
-    /\b(kay|kasa|ka|kuthe|kevha|kon|koni|kitva|kiti|mhnje|mhantat|what|why|how|when|where|who|which|explain|meaning|define|tell me|time|vel|vajle)\b/i.test(msg);
-
-  if (msg && explicitTaskMatch && !looksLikeQuestion) {
+  // Only save as task when user explicitly starts with "task:" or "add task:"
+  const explicitTaskMatch = msg.match(/^(?:add\s+task|task)\s*:\s*(.+)$/i);
+  if (msg && explicitTaskMatch) {
     const cleanTask = explicitTaskMatch[1].trim();
     if (cleanTask) {
       const d = await sheet('add', { email: e, text: cleanTask, due: '' });
@@ -175,26 +171,28 @@ app.post('/api/agent', wrap(async r => {
     }
   }
 
+  // For ANY question or prompt, act like ChatGPT and answer directly
   if (msg) {
     const roomName = String(r.body.room || 'daily-meeting');
-    const roomTranscript = (transcripts[roomName] || []).slice(-10).join('\n');
-    const prompt = `Give a fast, direct, complete answer (like ChatGPT). Reply in the user's language (Marathi, English, or Hinglish). Do NOT save questions as tasks.
-Current IST: ${istFull} | User: ${name} (${ses})
-Recent Captions: ${roomTranscript || 'None'}
+    const roomTranscript = (transcripts[roomName] || []).slice(-12).join('\n');
+    const prompt = `You are ChatGPT—helpful, clear, intelligent, and direct. Answer whatever the user asks in detail or concisely as needed, using the same language style as the user (Marathi, English, or Hinglish). Never treat questions as tasks.
+Current IST Date & Time: ${istFull}
+User: ${name} (${ses})
+Recent Meeting Context: ${roomTranscript || 'None'}
 User: ${msg}`;
 
     const ai = await askSmartAI(prompt);
     if (ai.text) return { reply: ai.text };
-    return { reply: `AI uttar deta ale nahi (${ai.reason}). Task add karaycha asel tar "task: [kam]" liha.` };
+    return { reply: `AI uttar deta ale nahi (${ai.reason}).` };
   }
 
   const data = await sheet('list');
   const pending = (data.tasks || []).filter(t => t.email === e && t.status === 'Pending');
   if (pending.length > 0) {
     st.lastTaskId = pending[0].id;
-    return { reply: `Namaskar ${name}! "${pending[0].task}" zala ka? (Ho/Nahi kiva prashna vichara)`, ...mine(data, e) };
+    return { reply: `Namaskar ${name}! "${pending[0].task}" zala ka? (Ho/Nahi kiva kontahi prashna vichara)`, ...mine(data, e) };
   }
-  return { reply: `Ready ${name}! Prashna vichara kiva "task: ..." liha.`, ...mine(data, e) };
+  return { reply: `Namaskar ${name}! Mi ChatGPT sarkha ready ahe—kahi hi vichara (kiva task sathi "task: ..." liha).`, ...mine(data, e) };
 }));
 
 // ---- Schedule Agent: Save now, trigger ONLY at exact scheduled date & IST time ----
