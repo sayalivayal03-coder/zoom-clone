@@ -166,7 +166,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
 <script>
 const socket = io(), pcs = {};
 const cfg = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
-let local, myName, myEmail, myUid = '', R = [], conf = {}, t0 = null, handUp = false, capOn = false, rec, autoRec, autoChunks = [], recStart = 0, capT, voiceOn = true, engList = [];
+let local, myName, myEmail, myUid = '', R = [], conf = {}, t0 = null, handUp = false, capOn = false, rec, autoRec, autoChunks = [], recStart = 0, recSent = false, capT, voiceOn = true, engList = [];
 const $ = id => document.getElementById(id);
 const q = new URLSearchParams(location.search), session = q.get('session') || '';
 if (q.get('room')) $('room').value = q.get('room');
@@ -265,13 +265,14 @@ socket.on('cap', ({ name, t }) => {
   clearTimeout(capT); capT = setTimeout(() => $('cap').textContent = '', 7000);
 });
 
-// ---- Automatic Meeting Recording on Join + Save Metadata to Google Sheet ----
+// ---- Automatic Meeting Recording for Every Attendee + Save to Google Sheet ----
 function startAutoRecording(stream) {
   try {
-    const audioOnly = new MediaStream(stream.getAudioTracks());
-    if (!audioOnly.getAudioTracks().length) return;
+    recSent = false;
     autoChunks = [];
     recStart = Date.now();
+    const audioOnly = new MediaStream(stream.getAudioTracks());
+    if (!audioOnly.getAudioTracks().length) return;
     autoRec = new MediaRecorder(audioOnly);
     autoRec.ondataavailable = e => { if (e.data && e.data.size > 0) autoChunks.push(e.data); };
     autoRec.start(5000);
@@ -279,7 +280,9 @@ function startAutoRecording(stream) {
 }
 
 function finishAutoRecordingAndSaveSheet() {
-  const durSec = recStart ? Math.max(1, Math.round((Date.now() - recStart) / 1000)) : 0;
+  if (recSent || !recStart) return;
+  recSent = true;
+  const durSec = Math.max(1, Math.round((Date.now() - recStart) / 1000));
   const totalBytes = autoChunks.reduce((sum, b) => sum + (b.size || 0), 0);
   const room = $('room').value.trim() || 'daily-meeting';
   if (autoRec && autoRec.state !== 'inactive') {
@@ -301,6 +304,9 @@ function finishAutoRecordingAndSaveSheet() {
     fetch('/api/recording', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload }).catch(() => {});
   }
 }
+
+window.addEventListener('pagehide', finishAutoRecordingAndSaveSheet);
+window.addEventListener('beforeunload', finishAutoRecordingAndSaveSheet);
 
 function leaveMeeting() {
   finishAutoRecordingAndSaveSheet();
@@ -390,13 +396,20 @@ function send() {
 socket.on('chat', ({ name, m }) => addChatMsg(name, m));
 
 function speakRobot(text) {
-  if (!voiceOn) return;
-  const svg = $('robotSvg');
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = 'mr-IN';
-  u.onstart = () => svg.classList.add('speaking');
-  u.onend = () => svg.classList.remove('speaking');
-  speechSynthesis.speak(u);
+  if (!voiceOn || !text) return;
+  try {
+    speechSynthesis.cancel();
+    const svg = $('robotSvg');
+    const clean = String(text).replace(/[*#`_]/g, '').slice(0, 350);
+    const u = new SpeechSynthesisUtterance(clean);
+    u.lang = /[ऀ-ॿ]/.test(clean) ? 'mr-IN' : 'en-IN';
+    if (svg) {
+      u.onstart = () => svg.classList.add('speaking');
+      u.onend = () => svg.classList.remove('speaking');
+      u.onerror = () => svg.classList.remove('speaking');
+    }
+    speechSynthesis.speak(u);
+  } catch (e) {}
 }
 
 async function openAgent() {
@@ -429,8 +442,19 @@ async function asend() {
 function amic() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { alert('Chrome required'); return; }
-  const r = new SR(); r.lang = 'mr-IN';
-  r.onresult = e => { $('ain').value = e.results[0][0].transcript; asend(); };
+  const r = new SR();
+  r.lang = 'mr-IN';
+  r.interimResults = false;
+  r.maxAlternatives = 1;
+  $('ain').placeholder = 'Bolat raha... (Listening)';
+  r.onresult = e => {
+    const spoken = e.results[0][0].transcript.trim();
+    $('ain').value = spoken;
+    $('ain').placeholder = 'Ask or task: ...';
+    if (spoken) asend();
+  };
+  r.onerror = () => { $('ain').placeholder = 'Ask or task: ...'; };
+  r.onend = () => { $('ain').placeholder = 'Ask or task: ...'; };
   r.start();
 }
 
