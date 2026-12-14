@@ -36,7 +36,7 @@ const wrap = fn => async (req, res) => {
   try { res.json(await fn(req)); } catch (e) { res.status(500).json({ error: 'unavailable', why: String(e.message).slice(0, 300) }); }
 };
 
-// ---- ChatGPT-Style Smart AI Helper (Gemini API with updated models) ----
+// ---- Fast ChatGPT-Style Smart AI Helper ----
 async function askSmartAI(promptText) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return { text: null, reason: 'GEMINI_API_KEY missing in Render' };
@@ -55,7 +55,8 @@ async function askSmartAI(promptText) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: promptText }] }]
+          contents: [{ parts: [{ text: promptText }] }],
+          generationConfig: { maxOutputTokens: 250, temperature: 0.4 }
         })
       });
       const data = await res.json();
@@ -128,33 +129,46 @@ app.post('/api/status', wrap(async r => {
   return mine(await sheet('status', { id, status, session }), e);
 }));
 
-// ---- Full Knowledge + Task + ChatGPT-Style AI Agent ----
+// ---- Save Auto-Recording Metadata to Google Sheet ----
+app.post('/api/recording', wrap(async r => {
+  const { name, email, uid, room, session, durationSec, sizeKB, recordedAtIST } = r.body || {};
+  let resolvedEmail = email || '';
+  try { resolvedEmail = await who({ uid, email }); } catch (e) {}
+  if (process.env.SHEET_API) {
+    await sheet('recording', {
+      email: resolvedEmail,
+      name: name || '',
+      room: room || 'daily-meeting',
+      session: session || '',
+      durationSec: durationSec || 0,
+      sizeKB: sizeKB || 0,
+      recordedAtIST: recordedAtIST || ''
+    }).catch(() => {});
+  }
+  return { ok: true };
+}));
+
+// ---- Fast Knowledge + Task + ChatGPT-Style AI Agent ----
 app.post('/api/agent', wrap(async r => {
   const e = await who(r.body);
   const msg = String(r.body.message || '').trim();
   const hr = +new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }).slice(0, 2);
   const ses = r.body.session === 'morning' || r.body.session === 'evening' ? r.body.session : (hr < 14 ? 'morning' : 'evening');
-  const data = await sheet('list');
-  const allTasks = data.tasks || [];
-  const my = allTasks.filter(t => t.email === e);
   const name = (engCache.list.find(x => x.email === e) || {}).name || 'Engineer';
-  const pending = my.filter(t => t.status === 'Pending');
   const st = agentState[e] = agentState[e] || { lastTaskId: null };
   const lower = msg.toLowerCase();
 
-  // 1. Task Done / Pending quick update when a task prompt is active
+  // 1. Task Done / Pending quick update
   if (msg && st.lastTaskId && (lower === 'yes' || lower === 'ho' || lower === 'done' || lower === 'zale' || lower === 'complete')) {
-    await sheet('status', { id: st.lastTaskId, status: 'Done', session: ses });
+    const d = await sheet('status', { id: st.lastTaskId, status: 'Done', session: ses });
     st.lastTaskId = null;
-    const reply = `Chhan ${name}! Tumcha task Done mark kela ahe. Ajun kahi vicharayche ahe ka?`;
-    return { reply, ...mine(await sheet('list'), e) };
+    return { reply: `Done ${name}!`, ...mine(d, e) };
   }
 
   if (msg && st.lastTaskId && (lower === 'no' || lower === 'nahi' || lower === 'baki' || lower === 'pending')) {
-    await sheet('status', { id: st.lastTaskId, status: 'Pending', session: ses });
+    const d = await sheet('status', { id: st.lastTaskId, status: 'Pending', session: ses });
     st.lastTaskId = null;
-    const reply = `Thik ahe ${name}, task Pending thevla ahe. Ajun kahi madat havi ahe ka?`;
-    return { reply, ...mine(await sheet('list'), e) };
+    return { reply: `Pending thevla ${name}.`, ...mine(d, e) };
   }
 
   // 2. Explicit Task Add ("task: ...", "add task: ...", "task add ...", "kam add ...")
@@ -166,62 +180,32 @@ app.post('/api/agent', wrap(async r => {
   if (msg && explicitTaskMatch && !looksLikeQuestion) {
     const cleanTask = explicitTaskMatch[1].trim();
     if (cleanTask) {
-      await sheet('add', { email: e, text: cleanTask, due: '' });
-      return {
-        reply: `Task add kela: "${cleanTask}".`,
-        ...mine(await sheet('list'), e)
-      };
+      const d = await sheet('add', { email: e, text: cleanTask, due: '' });
+      return { reply: `Task added: "${cleanTask}"`, ...mine(d, e) };
     }
   }
 
-  // 3. Answer ANY question or message directly with full context (no accidental question-to-task saving)
+  // 3. Direct & Fast Answer for Any Question
   if (msg) {
     const roomName = String(r.body.room || 'daily-meeting');
-    const roomTranscript = (transcripts[roomName] || []).slice(-30).join('\n');
-    const upcomingSched = scheduledReminders
-      .filter(x => !x.triggered)
-      .map(x => `${x.name} (${x.schedDate} ${x.schedTime}): ${x.topic}`)
-      .join('; ');
+    const roomTranscript = (transcripts[roomName] || []).slice(-15).join('\n');
+    const prompt = `Answer fast, direct, and concise (like ChatGPT). Match user's language (Marathi/English/Hinglish). Do not save questions as tasks.
+User: ${name} (${ses}) | Captions: ${roomTranscript || 'None'}
+Question/Input: ${msg}`;
 
-    const contextPrompt = `You are a helpful AI Meeting, Site/Work, and General Knowledge Assistant (like ChatGPT).
-User: ${name} | Session: ${ses} | Current Time (IST): ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}.
-User's Tasks: ${JSON.stringify(my.map(t => ({ task: t.task, status: t.status, due: t.due, added: t.added })))}.
-Team Tasks Today: ${JSON.stringify(allTasks.filter(t => t.email !== e).map(t => ({ name: t.name, task: t.task, status: t.status, due: t.due })))}.
-Scheduled Reminders: ${upcomingSched || 'None'}.
-Recent Meeting Captions:
-${roomTranscript || 'None yet'}
-
-Instructions:
-- Directly answer ANY question the user asks (meanings/abbreviations, general knowledge, coding, Excel/Google Sheets, construction/site work, or meeting/task/schedule questions) clearly and concisely like ChatGPT.
-- Match the user's language style (Marathi, English, or Hinglish).
-- Do NOT save normal questions as tasks.
-
-User Message: ${msg}`;
-
-    const ai = await askSmartAI(contextPrompt);
-    if (ai.text) {
-      return { reply: ai.text, ...mine(data, e) };
-    }
-
-    return {
-      reply: `AI uttar deta ale nahi (${ai.reason}). Task add karaycha asel tar "task: [tumche kam]" asa liha.`,
-      ...mine(data, e)
-    };
+    const ai = await askSmartAI(prompt);
+    if (ai.text) return { reply: ai.text };
+    return { reply: `AI uttar deta ale nahi (${ai.reason}). Task add karaycha asel tar "task: [kam]" liha.` };
   }
 
-  // 4. Initial greeting when opening AI Agent
+  // 4. Initial greeting when opening small AI box
+  const data = await sheet('list');
+  const pending = (data.tasks || []).filter(t => t.email === e && t.status === 'Pending');
   if (pending.length > 0) {
     st.lastTaskId = pending[0].id;
-    return {
-      reply: `Namaskar ${name}! "${pending[0].task}" ha task complete zala ka? (Ho / Nahi bola kiva kontahi prashna vichara.)`,
-      ...mine(data, e)
-    };
+    return { reply: `Namaskar ${name}! "${pending[0].task}" zala ka? (Ho/Nahi kiva prashna vichara)`, ...mine(data, e) };
   }
-
-  return {
-    reply: `Namaskar ${name}! Mi tumcha AI Agent ahe. Kontehi prashna vichara kiva task add karaycha asel tar "task: [kam]" asa liha.`,
-    ...mine(data, e)
-  };
+  return { reply: `Ready ${name}! Prashna vichara kiva "task: ..." liha.`, ...mine(data, e) };
 }));
 
 // ---- Schedule Agent: Save now, trigger ONLY at exact scheduled date & IST time ----
@@ -245,8 +229,8 @@ app.post('/api/schedule', wrap(async r => {
 
 setInterval(() => {
   const now = new Date();
-  const todayIST = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }); // yyyy-MM-dd
-  const timeIST = now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }); // HH:mm
+  const todayIST = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const timeIST = now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
 
   scheduledReminders.forEach(item => {
     if (!item.triggered && item.schedDate === todayIST && item.schedTime === timeIST) {
