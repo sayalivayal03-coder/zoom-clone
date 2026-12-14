@@ -54,7 +54,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
   <input id="room" placeholder="Room name" value="daily-meeting">
   <input id="pass" type="password" placeholder="Meeting password" style="display:none">
   <button class="p" onclick="start()">Join</button>
-  <small style="opacity:.8">Say <b>"Start"</b> anytime in meeting to open ChatGPT AI Box.</small>
+  <small style="opacity:.8">Say <b>"Start"</b> anytime in meeting to open AI Agent.</small>
   <small id="err" style="color:#f87171"></small>
 </div>
 
@@ -72,7 +72,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
           <circle class="eye" cx="76" cy="52" r="8" fill="#22D3EE" />
           <ellipse class="mouth" cx="60" cy="74" rx="16" ry="4" fill="#38BDF8" />
         </svg>
-        <div id="robotLabel" style="font-size:12px;color:#38bdf8;font-weight:bold">Screen + Audio Recording Ready</div>
+        <div id="robotLabel" style="font-size:12px;color:#38bdf8;font-weight:bold">Recording Screen + Audio...</div>
         <span>AI Robot Agent (Present)</span>
       </div>
     </div>
@@ -87,7 +87,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
       <button id="binv" onclick="invite()">Invite</button>
       <button id="bcap" onclick="captions()">Captions</button>
       <button id="bnotes" class="teal" onclick="socket.emit('notes')">AI Story</button>
-      <button id="bagent" class="p" onclick="openAgent()">ChatGPT AI ("Start")</button>
+      <button id="bagent" class="p" onclick="openAgent()">AI Agent ("Start")</button>
       <button class="amb" onclick="openSchedule()">Schedule Agent</button>
       <button class="p" onclick="openTasks('Today\'s work')">Today's work</button>
       <button class="off" onclick="leaveMeeting()">Leave</button>
@@ -117,10 +117,10 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
   <button style="margin-top:10px" onclick="$('tm').style.display='none'">Close</button>
 </div></div>
 
-<!-- SMALL COMPACT CHATGPT-STYLE AI BOX -->
+<!-- SMALL COMPACT AI AGENT MINI-BOX -->
 <div id="am" style="display:none;position:fixed;right:16px;bottom:68px;width:300px;max-width:92vw;background:var(--card);border:1px solid #38bdf8;border-radius:12px;padding:10px;z-index:20;box-shadow:0 8px 24px #000a">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-    <span style="font-size:13px;font-weight:700;color:#38bdf8">🤖 ChatGPT AI</span>
+    <span style="font-size:13px;font-weight:700;color:#38bdf8">🤖 AI Agent</span>
     <div style="display:flex;gap:4px">
       <button style="padding:3px 7px;font-size:11px" onclick="amic()">Mic</button>
       <button id="bsp" style="padding:3px 7px;font-size:11px" onclick="aspeak()">Voice</button>
@@ -461,7 +461,7 @@ async function openAgent() {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ uid: myUid, email: myEmail, session, room: $('room').value.trim() || 'daily-meeting', message: '' })
   }).then(x => x.json());
-  $('al').innerHTML = `<p><b>ChatGPT:</b> ${r.reply}</p>`;
+  $('al').innerHTML = `<p><b>AI:</b> ${r.reply}</p>`;
   speakRobot(r.reply);
   $('ain').focus();
 }
@@ -474,7 +474,7 @@ async function asend() {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ uid: myUid, email: myEmail, session, room: $('room').value.trim() || 'daily-meeting', message: m })
   }).then(x => x.json());
-  $('al').innerHTML += `<p><b>ChatGPT:</b> ${r.reply}</p>`;
+  $('al').innerHTML += `<p><b>AI:</b> ${r.reply}</p>`;
   $('al').scrollTop = $('al').scrollHeight;
   speakRobot(r.reply);
 }
