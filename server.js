@@ -106,6 +106,25 @@ async function canon(email) {
   return hit ? hit.email : null;
 }
 
+function getEngineerRecord(email) {
+  const e = String(email || '').trim().toLowerCase();
+  return engCache.list.find(x => String(x.email).toLowerCase() === e) || {};
+}
+
+function isAllowedInDepartment(eng, roomOrDept) {
+  const role = String(eng.role || '').trim().toLowerCase();
+  if (role === 'owner' || role === 'editor' || role === 'admin') return true;
+
+  const deptField = String(eng.department || 'ALL').trim().toLowerCase();
+  if (!deptField || deptField === 'all') return true;
+
+  const allowedDepts = deptField.split(',').map(s => s.trim()).filter(Boolean);
+  const target = String(roomOrDept || '').trim().toLowerCase();
+  if (!target) return true;
+
+  return allowedDepts.some(d => target.includes(d) || d.includes(target));
+}
+
 const who = async b => {
   await canon('');
   if (b.uid !== undefined && b.uid !== null && b.uid !== '') {
@@ -118,7 +137,15 @@ const who = async b => {
 
 app.get('/api/engineers', wrap(async () => {
   await canon('');
-  return { list: engCache.list.map((x, i) => ({ i, name: x.name, email: x.email })) };
+  return {
+    list: engCache.list.map((x, i) => ({
+      i,
+      name: x.name,
+      email: x.email,
+      department: x.department || 'ALL',
+      role: x.role || 'Member'
+    }))
+  };
 }));
 app.get('/api/tasks', wrap(async r => { const e = await who(r.query); return mine(await sheet('list'), e); }));
 app.post('/api/add', wrap(async r => {
@@ -130,7 +157,7 @@ app.post('/api/status', wrap(async r => {
   return mine(await sheet('status', { id, status, session }), e);
 }));
 
-// ---- Save Full Screen+Audio Recording Metadata/File to Google Sheet ----
+// ---- Save Full Screen+Audio Recording Metadata/File to Google Sheet/Drive ----
 app.post('/api/recording', wrap(async r => {
   const { name, email, uid, room, session, durationSec, sizeKB, recordedAtIST, audioBase64, mimeType } = r.body || {};
   let resolvedEmail = email || '';
@@ -159,7 +186,8 @@ app.post('/api/agent', wrap(async r => {
   const istFull = now.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' });
   const hr = +now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }).slice(0, 2);
   const ses = r.body.session === 'morning' || r.body.session === 'evening' ? r.body.session : (hr < 14 ? 'morning' : 'evening');
-  const name = (engCache.list.find(x => x.email === e) || {}).name || 'Engineer';
+  const eng = getEngineerRecord(e);
+  const name = eng.name || 'Engineer';
   const st = agentState[e] = agentState[e] || { lastTaskId: null };
   const lower = msg.toLowerCase();
 
@@ -276,19 +304,37 @@ const push = room => io.to(room).emit('roster', {
 });
 
 io.on('connection', s => {
-  s.on('join', ({ room, name, email, uid, session, pass }) => {
+  s.on('join', ({ room, department, name, email, uid, session, pass }) => {
     if (process.env.MEETING_PASSWORD && pass !== process.env.MEETING_PASSWORD) return s.emit('denied');
-    s.room = String(room).slice(0, 50); s.name = String(name).slice(0, 40);
-    s.email = String(email || '').slice(0, 100); s.session = String(session || '').slice(0, 10);
-    const peers = members(s.room).map(id => ({ id, name: io.sockets.sockets.get(id).name }));
-    s.join(s.room);
-    if (!hosts[s.room]) { hosts[s.room] = s.id; starts[s.room] = Date.now(); sessions[s.room] = s.session; }
-    s.emit('peers', peers);
-    push(s.room);
-    who({ uid, email: s.email }).then(em => {
-      s.cemail = em; log('join', { email: em, name: s.name, session: s.session, room: s.room });
-    }).catch(() => {});
+    const cleanRoom = String(room || department || 'daily-meeting').slice(0, 50);
+    const deptScope = String(department || cleanRoom).trim();
+
+    who({ uid, email }).then(em => {
+      const eng = getEngineerRecord(em);
+      if (!isAllowedInDepartment(eng, deptScope)) {
+        return s.emit('dept_denied', {
+          department: deptScope,
+          allowed: eng.department || 'ALL'
+        });
+      }
+
+      s.room = cleanRoom;
+      s.name = String(name || eng.name || em).slice(0, 40);
+      s.email = em;
+      s.session = String(session || '').slice(0, 10);
+      s.cemail = em;
+
+      const peers = members(s.room).map(id => ({ id, name: io.sockets.sockets.get(id).name }));
+      s.join(s.room);
+      if (!hosts[s.room]) { hosts[s.room] = s.id; starts[s.room] = Date.now(); sessions[s.room] = s.session; }
+      s.emit('peers', peers);
+      push(s.room);
+      log('join', { email: em, name: s.name, session: s.session, room: s.room });
+    }).catch(() => {
+      return s.emit('dept_denied', { department: deptScope, allowed: 'None' });
+    });
   });
+
   s.on('signal', ({ to, data }) => io.to(to).emit('signal', { from: s.id, name: s.name, data }));
   s.on('chat', m => s.room && io.to(s.room).emit('chat', { name: s.name, m: String(m).slice(0, 500) }));
   s.on('react', e => s.room && io.to(s.room).emit('react', { id: s.id, e: String(e).slice(0, 4) }));
