@@ -8,7 +8,7 @@
 :root{--bg:#111418;--card:#1e232a;--fg:#f2f4f7;--ac:#2563eb;--red:#dc2626;--teal:#0f766e;--amber:#d97706}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;height:100vh;display:flex;flex-direction:column}
-#join{margin:auto;background:var(--card);padding:24px;border-radius:12px;display:flex;flex-direction:column;gap:10px;width:min(350px,90vw)}
+#join{margin:auto;background:var(--card);padding:24px;border-radius:12px;display:flex;flex-direction:column;gap:10px;width:min(360px,90vw)}
 input,select,button{font:inherit;padding:9px 11px;border-radius:8px;border:0}
 button{background:#333a44;color:var(--fg);cursor:pointer}
 button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{background:var(--teal)} button.amb{background:var(--amber)}
@@ -51,6 +51,13 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
   <h2 style="margin:0">Join meeting</h2>
   <select id="who"><option value="">Loading names...</option></select>
   <small id="whoerr" style="color:#f87171"></small>
+  <select id="dept" onchange="syncDeptRoom()">
+    <option value="ALL">All Sites / General</option>
+    <option value="ARC">ARC Site Meeting</option>
+    <option value="VRC">VRC Site Meeting</option>
+    <option value="PNP">PNP Site Meeting</option>
+    <option value="PR">PR Site Meeting</option>
+  </select>
   <input id="room" placeholder="Room name" value="daily-meeting">
   <input id="pass" type="password" placeholder="Meeting password" style="display:none">
   <button class="p" onclick="start()">Join</button>
@@ -172,6 +179,11 @@ const q = new URLSearchParams(location.search), session = q.get('session') || ''
 if (q.get('room')) $('room').value = q.get('room');
 const byLink = !!q.get('email');
 
+function syncDeptRoom() {
+  const d = $('dept').value;
+  if (d && d !== 'ALL') $('room').value = d + '-Site';
+}
+
 const fill = rows => {
   const s = $('who'); s.innerHTML = '';
   rows.forEach(([v, t]) => { const o = document.createElement('option'); o.value = v; o.textContent = t; s.appendChild(o); });
@@ -189,6 +201,11 @@ else fetch('/api/engineers').then(r => r.json()).then(d => {
 fetch('/api/config').then(r => r.json()).then(c => {
   conf = c; if (c.password) $('pass').style.display = '';
 }).catch(() => {});
+
+socket.on('dept_denied', ({ department, allowed }) => {
+  alert(`Access Denied! "${department}" site/department sathi tumcha mail ID allowed nahiye (Allowed: ${allowed}).`);
+  location.reload();
+});
 
 const EM = ['👍', '👏', '😂', '❤️', '🎉', '✋'];
 $('rx').innerHTML = EM.map(e => '<button onclick="socket.emit(\'react\',\'' + e + '\')">' + e + '</button>').join('');
@@ -393,11 +410,20 @@ async function start() {
   myUid = sel.value;
   myName = byLink ? (q.get('name') || q.get('email')) : sel.options[sel.selectedIndex].text;
   myEmail = byLink ? q.get('email') : '';
+  const deptVal = $('dept').value || 'ALL';
   try {
     local = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
     $('join').style.display = 'none'; $('app').style.display = 'flex';
     addTile('me', local, myName + ' (You)');
-    socket.emit('join', { room: $('room').value.trim() || 'daily-meeting', name: myName, email: myEmail, uid: myUid, session, pass: $('pass').value });
+    socket.emit('join', {
+      room: $('room').value.trim() || 'daily-meeting',
+      department: deptVal,
+      name: myName,
+      email: myEmail,
+      uid: myUid,
+      session,
+      pass: $('pass').value
+    });
     await startFullScreenRecording(local);
     captions(true);
   } catch (e) { $('err').textContent = 'Camera/Mic permission required: ' + e.message; }
