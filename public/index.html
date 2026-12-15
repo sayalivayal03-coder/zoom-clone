@@ -63,8 +63,8 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
   <small id="whoerr" style="color:#f87171"></small>
   <select id="dept" onchange="syncDeptRoom()">
     <option value="ALL">All Sites / General</option>
-    <option value="ARC">ARC Site Meeting</option>
-    <option value="VRC">VRC Site Meeting</option>
+    <option value="ARC">ARC Site Meeting (10:00 - 11:00)</option>
+    <option value="VRC">VRC Site Meeting (11:00 - 12:00)</option>
     <option value="PNP">PNP Site Meeting</option>
     <option value="PR">PR Site Meeting</option>
   </select>
@@ -212,6 +212,13 @@ else fetch('/api/engineers').then(r => r.json()).then(d => {
 fetch('/api/config').then(r => r.json()).then(c => {
   conf = c; if (c.password) $('pass').style.display = '';
 }).catch(() => {});
+
+socket.on('slot_closed', ({ site, window }) => {
+  if ($('joinBtn')) $('joinBtn').disabled = false;
+  if ($('waitMsg')) $('waitMsg').textContent = '';
+  alert(`${site} meeting allowed time: ${window}. Currently outside scheduled time.`);
+  location.reload();
+});
 
 socket.on('waiting_owner_approval', ({ department, allowedDept }) => {
   $('joinBtn').disabled = true;
