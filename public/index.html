@@ -42,10 +42,20 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
 .tk.d span{text-decoration:line-through;opacity:.6}
 #team div{padding:4px 0;font-size:14px;opacity:.9}
 #al p{margin:0 0 8px;padding:6px 8px;background:#111418;border-radius:6px;white-space:pre-line}
+#reqBox{display:none;position:fixed;top:14px;right:14px;z-index:30;background:var(--card);border:2px solid #f59e0b;border-radius:12px;padding:12px;width:min(340px,92vw);box-shadow:0 10px 28px #000b}
 @media(max-width:700px){#chat{width:100%;height:35vh}}
 </style>
 </head>
 <body>
+
+<div id="reqBox">
+  <div style="font-weight:700;color:#fbbf24;margin-bottom:6px">🔔 Meeting Join Request</div>
+  <div id="reqText" style="font-size:13px;line-height:1.4;margin-bottom:10px"></div>
+  <div style="display:flex;gap:8px;justify-content:flex-end">
+    <button class="teal" onclick="respondReq(true)">Allow</button>
+    <button class="off" onclick="respondReq(false)">Deny</button>
+  </div>
+</div>
 
 <div id="join">
   <h2 style="margin:0">Join meeting</h2>
@@ -60,7 +70,8 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
   </select>
   <input id="room" placeholder="Room name" value="daily-meeting">
   <input id="pass" type="password" placeholder="Meeting password" style="display:none">
-  <button class="p" onclick="start()">Join</button>
+  <button id="joinBtn" class="p" onclick="start()">Join</button>
+  <small id="waitMsg" style="color:#fbbf24"></small>
   <small style="opacity:.8">Say <b>"Start"</b> anytime in meeting to open AI Agent.</small>
   <small id="err" style="color:#f87171"></small>
 </div>
@@ -173,7 +184,7 @@ button.p{background:var(--ac)} button.off{background:var(--red)} button.teal{bac
 <script>
 const socket = io(), pcs = {};
 const cfg = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
-let local, screenStream, recStream, myName, myEmail, myUid = '', R = [], conf = {}, t0 = null, handUp = false, capOn = false, rec, autoRec, autoChunks = [], recStart = 0, recSent = false, capT, voiceOn = true, engList = [];
+let local, screenStream, recStream, myName, myEmail, myUid = '', myDept = 'ALL', R = [], conf = {}, t0 = null, handUp = false, capOn = false, rec, autoRec, autoChunks = [], recStart = 0, recSent = false, capT, voiceOn = true, engList = [], currentReqId = null, mediaStarted = false;
 const $ = id => document.getElementById(id);
 const q = new URLSearchParams(location.search), session = q.get('session') || '';
 if (q.get('room')) $('room').value = q.get('room');
@@ -202,8 +213,47 @@ fetch('/api/config').then(r => r.json()).then(c => {
   conf = c; if (c.password) $('pass').style.display = '';
 }).catch(() => {});
 
+socket.on('waiting_owner_approval', ({ department, allowedDept }) => {
+  $('joinBtn').disabled = true;
+  $('waitMsg').textContent = `Tumcha department (${allowedDept}) "${department}" sathi match hot nahiye. Host/Owner chya approval chi vat pahat ahe...`;
+});
+
+socket.on('join_request', ({ reqId, name, email, department, allowedDept }) => {
+  currentReqId = reqId;
+  $('reqText').innerHTML = `<b>${name}</b> (${email}) would like to join <b>${department}</b> meeting.<br><small style="opacity:.8">Assigned Dept: ${allowedDept}</small>`;
+  $('reqBox').style.display = 'block';
+});
+
+function respondReq(allow) {
+  if (!currentReqId) return;
+  socket.emit('respond_join_request', { reqId: currentReqId, allow });
+  $('reqBox').style.display = 'none';
+  currentReqId = null;
+}
+
+socket.on('join_approved', async () => {
+  $('waitMsg').textContent = '';
+  $('joinBtn').disabled = false;
+  if (mediaStarted) return;
+  mediaStarted = true;
+  try {
+    local = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    $('join').style.display = 'none';
+    $('app').style.display = 'flex';
+    addTile('me', local, myName + ' (You)');
+    await startFullScreenRecording(local);
+    captions(true);
+  } catch (e) {
+    $('join').style.display = 'flex';
+    $('app').style.display = 'none';
+    $('err').textContent = 'Camera/Mic permission required: ' + e.message;
+  }
+});
+
 socket.on('dept_denied', ({ department, allowed }) => {
-  alert(`Access Denied! "${department}" site/department sathi tumcha mail ID allowed nahiye (Allowed: ${allowed}).`);
+  $('joinBtn').disabled = false;
+  $('waitMsg').textContent = '';
+  alert(`Access Denied! "${department}" meeting sathi access nahiye (Assigned: ${allowed}).`);
   location.reload();
 });
 
@@ -245,6 +295,7 @@ function invite() {
   $('binv').textContent = 'Copied!'; setTimeout(() => $('binv').textContent = 'Invite', 1500);
 }
 socket.on('muteall', () => {
+  if (!local) return;
   local.getAudioTracks().forEach(t => t.enabled = false);
   $('bm').textContent = 'Mic off'; $('bm').classList.add('off');
 });
@@ -269,7 +320,7 @@ function captions(auto) {
       openAgent();
       return;
     }
-    const a = local.getAudioTracks()[0];
+    const a = local && local.getAudioTracks()[0];
     if (a && a.enabled) socket.emit('cap', t);
   };
   rec.onend = () => { if (capOn) try { rec.start(); } catch (x) {} };
@@ -384,7 +435,7 @@ function addTile(id, stream, label) {
 
 function makePC(id, name, offer) {
   const pc = new RTCPeerConnection(cfg); pcs[id] = pc;
-  local.getTracks().forEach(tr => pc.addTrack(tr, local));
+  if (local) local.getTracks().forEach(tr => pc.addTrack(tr, local));
   pc.onicecandidate = e => e.candidate && socket.emit('signal', { to: id, data: { cand: e.candidate } });
   pc.ontrack = e => addTile(id, e.streams[0], name);
   if (offer) pc.createOffer().then(o => pc.setLocalDescription(o)).then(() => socket.emit('signal', { to: id, data: { sdp: pc.localDescription } }));
@@ -404,39 +455,36 @@ socket.on('signal', async ({ from, name, data }) => {
 });
 socket.on('left', id => { if (pcs[id]) { pcs[id].close(); delete pcs[id]; } const d = $('t_' + id); if (d) d.remove(); });
 
-async function start() {
+function start() {
   const sel = $('who');
   if (!byLink && !sel.value) { $('err').textContent = 'Select your name'; return; }
   myUid = sel.value;
   myName = byLink ? (q.get('name') || q.get('email')) : sel.options[sel.selectedIndex].text;
   myEmail = byLink ? q.get('email') : '';
-  const deptVal = $('dept').value || 'ALL';
-  try {
-    local = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-    $('join').style.display = 'none'; $('app').style.display = 'flex';
-    addTile('me', local, myName + ' (You)');
-    socket.emit('join', {
-      room: $('room').value.trim() || 'daily-meeting',
-      department: deptVal,
-      name: myName,
-      email: myEmail,
-      uid: myUid,
-      session,
-      pass: $('pass').value
-    });
-    await startFullScreenRecording(local);
-    captions(true);
-  } catch (e) { $('err').textContent = 'Camera/Mic permission required: ' + e.message; }
+  myDept = $('dept').value || 'ALL';
+  $('err').textContent = '';
+  $('waitMsg').textContent = 'Checking access...';
+
+  socket.emit('join', {
+    room: $('room').value.trim() || 'daily-meeting',
+    department: myDept,
+    name: myName,
+    email: myEmail,
+    uid: myUid,
+    session,
+    pass: $('pass').value
+  });
 }
 
 function toggle(kind, btn, label) {
+  if (!local) return;
   const tr = kind === 'audio' ? local.getAudioTracks()[0] : local.getVideoTracks()[0];
   tr.enabled = !tr.enabled; btn.textContent = label + (tr.enabled ? ' on' : ' off');
   btn.classList.toggle('off', !tr.enabled);
 }
 
 async function share() {
-  const s = await navigator.mediaDevices.getDisplayMedia({ video: true });
+  const s = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
   const tr = s.getVideoTracks()[0];
   Object.values(pcs).forEach(pc => { const snd = pc.getSenders().find(x => x.track && x.track.kind === 'video'); if (snd) snd.replaceTrack(tr); });
   $('t_me').querySelector('video').srcObject = s;
