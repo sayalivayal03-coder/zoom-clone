@@ -11,7 +11,48 @@ app.use(express.static('public'));
 const hosts = {}, starts = {}, transcripts = {}, sessions = {};
 const scheduledReminders = [];
 const agentState = {};
-const pendingJoinRequests = new Map(); // reqId -> { socket, payload, eng, cleanRoom, deptScope, email }
+const pendingJoinRequests = new Map();
+
+// ---- Site Wise IST Time Slots (24-hr HH:MM) ----
+const SITE_TIME_SLOTS = {
+  arc: { start: '10:00', end: '11:00' },
+  vrc: { start: '11:00', end: '12:00' }
+};
+
+function getISTMinutesNow() {
+  const hhmm = new Date().toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  });
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+}
+
+function toMinutes(hhmm) {
+  const [h, m] = String(hhmm || '00:00').split(':').map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+
+function checkSiteTimeSlot(roomOrDept) {
+  const target = String(roomOrDept || '').trim().toLowerCase();
+  for (const [siteKey, slot] of Object.entries(SITE_TIME_SLOTS)) {
+    if (target.includes(siteKey)) {
+      const nowMin = getISTMinutesNow();
+      const startMin = toMinutes(slot.start);
+      const endMin = toMinutes(slot.end);
+      const open = nowMin >= startMin && nowMin <= endMin;
+      return {
+        matched: true,
+        open,
+        site: siteKey.toUpperCase(),
+        window: `${slot.start} - ${slot.end} IST`
+      };
+    }
+  }
+  return { matched: false, open: true };
+}
 
 // ---- Google Sheet Helpers ----
 async function sheet(api, p = {}) {
@@ -323,6 +364,14 @@ io.on('connection', s => {
     if (process.env.MEETING_PASSWORD && pass !== process.env.MEETING_PASSWORD) return s.emit('denied');
     const cleanRoom = String(room || department || 'daily-meeting').slice(0, 50);
     const deptScope = String(department || cleanRoom).trim();
+
+    const slotCheck = checkSiteTimeSlot(deptScope || cleanRoom);
+    if (slotCheck.matched && !slotCheck.open) {
+      return s.emit('slot_closed', {
+        site: slotCheck.site,
+        window: slotCheck.window
+      });
+    }
 
     who({ uid, email }).then(em => {
       const eng = getEngineerRecord(em);
