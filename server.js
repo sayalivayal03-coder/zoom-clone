@@ -11,6 +11,7 @@ app.use(express.static('public'));
 const hosts = {}, starts = {}, transcripts = {}, sessions = {};
 const scheduledReminders = [];
 const agentState = {};
+const pendingJoinRequests = new Map(); // reqId -> { socket, payload, eng, cleanRoom, deptScope, email }
 
 // ---- Google Sheet Helpers ----
 async function sheet(api, p = {}) {
@@ -111,17 +112,15 @@ function getEngineerRecord(email) {
   return engCache.list.find(x => String(x.email).toLowerCase() === e) || {};
 }
 
+// Strict Department check: respects Engineers sheet Department column (ALL, ARC, VRC, etc.)
 function isAllowedInDepartment(eng, roomOrDept) {
-  const role = String(eng.role || '').trim().toLowerCase();
-  if (role === 'owner' || role === 'editor' || role === 'admin') return true;
+  const target = String(roomOrDept || '').trim().toLowerCase();
+  if (!target || target === 'all') return true;
 
   const deptField = String(eng.department || 'ALL').trim().toLowerCase();
   if (!deptField || deptField === 'all') return true;
 
   const allowedDepts = deptField.split(',').map(s => s.trim()).filter(Boolean);
-  const target = String(roomOrDept || '').trim().toLowerCase();
-  if (!target) return true;
-
   return allowedDepts.some(d => target.includes(d) || d.includes(target));
 }
 
@@ -303,6 +302,22 @@ const push = room => io.to(room).emit('roster', {
   })
 });
 
+function admitSocketToRoom(s, cleanRoom, name, em, ses) {
+  s.room = cleanRoom;
+  s.name = String(name || em).slice(0, 40);
+  s.email = em;
+  s.session = String(ses || '').slice(0, 10);
+  s.cemail = em;
+
+  const peers = members(s.room).map(id => ({ id, name: io.sockets.sockets.get(id).name }));
+  s.join(s.room);
+  if (!hosts[s.room]) { hosts[s.room] = s.id; starts[s.room] = Date.now(); sessions[s.room] = s.session; }
+  s.emit('join_approved');
+  s.emit('peers', peers);
+  push(s.room);
+  log('join', { email: em, name: s.name, session: s.session, room: s.room });
+}
+
 io.on('connection', s => {
   s.on('join', ({ room, department, name, email, uid, session, pass }) => {
     if (process.env.MEETING_PASSWORD && pass !== process.env.MEETING_PASSWORD) return s.emit('denied');
@@ -311,28 +326,61 @@ io.on('connection', s => {
 
     who({ uid, email }).then(em => {
       const eng = getEngineerRecord(em);
+      const displayName = String(name || eng.name || em).trim();
+
       if (!isAllowedInDepartment(eng, deptScope)) {
+        const roomMembers = members(cleanRoom);
+        if (roomMembers.length > 0) {
+          const reqId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+          pendingJoinRequests.set(reqId, {
+            socket: s,
+            cleanRoom,
+            deptScope,
+            displayName,
+            em,
+            ses: session,
+            allowedDept: eng.department || 'None'
+          });
+          s.emit('waiting_owner_approval', {
+            department: deptScope,
+            allowedDept: eng.department || 'None'
+          });
+          roomMembers.forEach(mid => {
+            io.to(mid).emit('join_request', {
+              reqId,
+              name: displayName,
+              email: em,
+              department: deptScope,
+              allowedDept: eng.department || 'None'
+            });
+          });
+          return;
+        }
         return s.emit('dept_denied', {
           department: deptScope,
-          allowed: eng.department || 'ALL'
+          allowed: eng.department || 'None'
         });
       }
 
-      s.room = cleanRoom;
-      s.name = String(name || eng.name || em).slice(0, 40);
-      s.email = em;
-      s.session = String(session || '').slice(0, 10);
-      s.cemail = em;
-
-      const peers = members(s.room).map(id => ({ id, name: io.sockets.sockets.get(id).name }));
-      s.join(s.room);
-      if (!hosts[s.room]) { hosts[s.room] = s.id; starts[s.room] = Date.now(); sessions[s.room] = s.session; }
-      s.emit('peers', peers);
-      push(s.room);
-      log('join', { email: em, name: s.name, session: s.session, room: s.room });
+      admitSocketToRoom(s, cleanRoom, displayName, em, session);
     }).catch(() => {
       return s.emit('dept_denied', { department: deptScope, allowed: 'None' });
     });
+  });
+
+  s.on('respond_join_request', ({ reqId, allow }) => {
+    const req = pendingJoinRequests.get(reqId);
+    if (!req) return;
+    pendingJoinRequests.delete(reqId);
+
+    if (allow) {
+      admitSocketToRoom(req.socket, req.cleanRoom, req.displayName, req.em, req.ses);
+    } else {
+      req.socket.emit('dept_denied', {
+        department: req.deptScope,
+        allowed: req.allowedDept
+      });
+    }
   });
 
   s.on('signal', ({ to, data }) => io.to(to).emit('signal', { from: s.id, name: s.name, data }));
@@ -355,6 +403,9 @@ io.on('connection', s => {
     log('note', { session: s.session, text: story.slice(0, 1500) });
   });
   s.on('disconnect', () => {
+    for (const [k, v] of pendingJoinRequests.entries()) {
+      if (v.socket && v.socket.id === s.id) pendingJoinRequests.delete(k);
+    }
     if (!s.room) return;
     s.to(s.room).emit('left', s.id);
     const m = members(s.room);
